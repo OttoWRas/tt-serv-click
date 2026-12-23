@@ -1,0 +1,3 @@
+[submodule "src/serv"]
+	path = src/serv
+	url = https://github.com/olofk/serv

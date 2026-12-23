@@ -1,0 +1,60 @@
+// CPU self-test. Every stage folds its results into a checksum and shows part
+// of it on the output pins. Compiled for the host as well, where the same
+// source gives the expected values.
+#include <stdint.h>
+#ifdef HOST
+#include <stdio.h>
+static void out(uint8_t v) { printf("%02x\n", v); }
+static uint8_t in(void) { return 0x5a; }
+#else
+#define GPIO (*(volatile uint32_t *)0x02000000)
+static void out(uint8_t v) { GPIO = v; }
+static uint8_t in(void) { return GPIO; }
+#endif
+
+static uint32_t h = 0x811c9dc5;
+static uint32_t state;
+
+static __attribute__((noinline)) void mix(uint32_t v) {
+  state ^= v + (state << 6) + (state >> 2) + 0x9e3779b9;
+}
+static __attribute__((noinline)) void show(int stage) {
+  uint32_t x = state;
+  out(0x80 | stage);                    // marker, then checksum bytes
+  for (int i = 0; i < 4; i++) { out(x & 0x7f); out(0x80 | 0x40 | i); x >>= 8; }
+}
+
+volatile uint8_t b[16];
+volatile uint16_t hw[8];
+volatile uint32_t w[8];
+
+int main(void) {
+  volatile uint32_t va = 0xdeadbeef, vb = 0x12345678;
+  volatile int32_t sa = -1234567, sb = 89;
+  state = h & 0;                        // .bss is not cleared
+  uint32_t a = va, c = vb;
+
+  mix(a + c); mix(a - c); mix(a ^ c); mix(a | c); mix(a & c);
+  mix(a < c); mix(c < a); mix(sa < sb); mix(sb < sa); mix(sa < -5); mix(a < 77u);
+  show(1);
+
+  for (int i = 0; i < 32; i += 5) { mix(a << i); mix(a >> i); mix((uint32_t)(sa >> i)); }
+  mix(a << 31); mix(a >> 31); mix((uint32_t)(sa >> 31));
+  mix(a << 7); mix(c >> 13); mix((uint32_t)(sa >> 4));
+  show(2);
+
+  for (int i = 0; i < 16; i++) b[i] = (uint8_t)(i * 5 + 0x70);
+  for (int i = 0; i < 8; i++) hw[i] = (uint16_t)(0x7ffc + i);
+  for (int i = 0; i < 8; i++) w[i] = a + (uint32_t)i;
+  for (int i = 0; i < 16; i++) { mix(b[i]); mix((uint32_t)(int32_t)(int8_t)b[i]); }
+  for (int i = 0; i < 8; i++) { mix(hw[i]); mix((uint32_t)(int32_t)(int16_t)hw[i]); mix(w[i]); }
+  show(3);
+
+  w[1] = 0; ((volatile uint8_t *)w)[6] = 0xa5; ((volatile uint16_t *)w)[2] = 0x1234;
+  mix(w[1]);
+  if (sa < 0) mix(1); if (sa >= 0) mix(2); if (a > c) mix(3); if (a <= c) mix(4);
+  if (sa == sb) mix(5); if (sa != sb) mix(6);
+  mix(in());
+  show(4);
+  return 0;
+}
