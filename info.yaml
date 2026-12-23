@@ -3,12 +3,12 @@ project:
   title:        "Self-timed SERV"      # Project title
   author:       "TODO"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Bit-serial RISC-V CPU (RV32E) clocked by an asynchronous click ring"      # One line description of what your project does
+  description:  "Bit-serial RISC-V CPU (RV32E) built from asynchronous click stages, without a clock"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
-  tiles: "2x2"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+  tiles: "1x2"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
   top_module:  "tt_um_serv_click"
@@ -18,22 +18,11 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
-    - "click_ring.v"
-    - "ring_cells.v"
-    - "latch_rf.v"
+    - "click_serv.v"
+    - "click_ctrl.v"
+    - "click_rf.v"
+    - "click_cells.v"
     - "spi_mem.v"
-    - "serv/rtl/serv_alu.v"
-    - "serv/rtl/serv_bufreg2.v"
-    - "serv/rtl/serv_bufreg.v"
-    - "serv/rtl/serv_csr.v"
-    - "serv/rtl/serv_ctrl.v"
-    - "serv/rtl/serv_decode.v"
-    - "serv/rtl/serv_immdec.v"
-    - "serv/rtl/serv_mem_if.v"
-    - "serv/rtl/serv_rf_if.v"
-    - "serv/rtl/serv_state.v"
-    - "serv/rtl/serv_top.v"
-    - "serv/rtl/serv_rf_ram_if.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
@@ -41,8 +30,8 @@ pinout:
   # Inputs
   ui[0]: "in 0 / delay select 0 in reset"
   ui[1]: "in 1 / delay select 1 in reset"
-  ui[2]: "in 2 / delay select 2 in reset"
-  ui[3]: "in 3 / use external clk, in reset"
+  ui[2]: "in 2"
+  ui[3]: "in 3"
   ui[4]: "in 4"
   ui[5]: "in 5"
   ui[6]: "in 6"

@@ -1,14 +1,19 @@
 ## How it works
 
-A bit-serial RISC-V CPU (SERV, RV32E, no interrupts or CSRs) that makes its own
-clock. Two handshake stages form a ring; a token passing the first stage gives
-the CPU one clock pulse, and a matched delay makes the ring slower than the
-slowest logic path. A token passing the second stage gives a second pulse, which
-writes the register file.
+A bit-serial RISC-V CPU (RV32E, no interrupts or CSRs), based on SERV, without a
+clock. One token runs round a ring of click stages, once for every bit:
 
-A memory access pauses the ring: the CPU stops completely, with no switching,
-until the SPI interface has the answer. The answer itself is the token that
-starts the ring again. Only the SPI interface uses the `clk` pin.
+1. A *join* waits until every block that was given work has acknowledged it.
+2. A matched delay gives the logic time to settle.
+3. A pulse writes the register file latches, if there is a byte to write.
+4. A *demux* sends a request to the blocks with something to do in this step.
+
+Each of the seven blocks (sequencer, program counter, address, data, immediate,
+decoder, output) makes a local clock pulse from its request, so registers that
+do not change get no pulse at all.
+
+Memory is one more channel of the demux and the join. While it works, the CPU
+stands still with no switching. Only the SPI interface uses the `clk` pin.
 
 | Address | |
 |---|---|
@@ -20,14 +25,12 @@ starts the ring again. Only the SPI interface uses the `clk` pin.
 
 Connect the QSPI Pmod with a program in flash (`make sw` builds the self-test).
 
-1. Hold `rst_n` low, run `clk` at 50 MHz or less, and set `ui[2:0]` to the delay
-   (7 is slowest) and `ui[3]` to 0.
-2. Release `rst_n`. The settings are kept, and the pins become ordinary inputs.
+1. Hold `rst_n` low, run `clk` at 50 MHz or less, and set `ui[1:0]` to the delay
+   (3 is slowest).
+2. Release `rst_n`. The setting is kept, and the pins become ordinary inputs.
 3. The self-test expects 0x5a on `ui` and writes the values in
    `test/expected.hex` to the output pins, one after the other.
 4. Lower the delay setting until the results go wrong to find the speed limit.
-
-If the ring does not work, set `ui[3]` to 1 in reset: the CPU then runs on `clk`.
 
 ## External hardware
 

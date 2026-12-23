@@ -13,7 +13,7 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_TARGET_DENSITY_PCT": 75,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -31,12 +31,12 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
-  "//": "The ring makes its own clock, see click_ring.sdc",
-  "PNR_SDC_FILE": "dir::click_ring.sdc",
-  "SIGNOFF_SDC_FILE": "dir::click_ring.sdc",
+  "//": "The CPU makes its own local clocks, see click.sdc",
+  "PNR_SDC_FILE": "dir::click.sdc",
+  "SIGNOFF_SDC_FILE": "dir::click.sdc",
 
-  "//": "Keep the resizer away from the hand-placed asynchronous cells",
-  "RSZ_DONT_TOUCH_RX": "u_ring\\.(u_delay|u_hold_ring|u_hold_ext|u_ctl_a|u_ctl_b|u_clkmux|u_wclkmux)\\.",
+  "//": "Keep the resizer away from the gates of the asynchronous control",
+  "RSZ_DONT_TOUCH_RX": "u_ctrl\\..*u_(root|full|empty|and|dly|mux)$",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 

@@ -1,3 +1,0 @@
-`verilator_config
-// SERV is upstream code
-lint_off -file "*/serv/rtl/*"

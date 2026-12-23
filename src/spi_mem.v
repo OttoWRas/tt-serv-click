@@ -57,8 +57,8 @@ module spi_mem (
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
       state      <= BOOT;
-      req_s      <= 2'b00;
-      served     <= 1'b0;
+      req_s      <= 2'b11;  // req is 1 after reset: the start-up edge on
+      served     <= 1'b1;   // done answers it, without a transfer
       done       <= 1'b0;
       done_i     <= 1'b0;
       cnt        <= 5'd31;

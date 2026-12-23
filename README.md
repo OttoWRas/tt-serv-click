@@ -1,17 +1,31 @@
-# Self-timed SERV for Tiny Tapeout (IHP SG13CMOS5L)
+# Clockless SERV for Tiny Tapeout (IHP SG13CMOS5L)
 
-[SERV](https://github.com/olofk/serv), the bit-serial RISC-V CPU, clocked by an
-asynchronous click ring instead of an external clock. SERV itself is an
-unmodified submodule in `src/serv`.
+A bit-serial RISC-V CPU (RV32E) built from asynchronous click stages. The
+decoder and datapath equations come from [SERV](https://github.com/olofk/serv)
+by Olof Kindgren (ISC licence); the sequencing is new, and has no clock.
 
-- `src/click_ring.v`, `src/ring_cells.v`: the ring and its hand-placed cells
-- `src/latch_rf.v`: 16 registers (RV32E) in latches, written by the ring's second pulse
-- `src/spi_mem.v`: memory on SPI flash and PSRAM; the only part on the external clock
-- `src/project.v`: puts them together
-- `sw/`: self-test program; `scripts/`: layout and post-layout timing checks
+- `src/click_ctrl.v`: the control ring: join, matched delay, write pulse, demux
+- `src/click_serv.v`: the CPU, as seven click blocks
+- `src/click_rf.v`: 15 registers of 32 latches
+- `src/click_cells.v`: hand-placed cells, the only PDK-specific file
+- `src/spi_mem.v`: memory on SPI flash and PSRAM; the only part on `clk`
+- `src/project.v`: Tiny Tapeout top level
+- `src/serv`: the original SERV, for reference; not part of the chip
+- `sw/`: self-test program
 
-    git submodule update --init
-    nix develop        # or: direnv allow
-    make lint sim
+## Checks
+
+    nix develop                  # or: direnv allow
+    make lint sim                # full self-test on the RTL, rough delays
+    scripts/harden.sh            # layout; see the script for what it needs
+    scripts/click_timing.py build/harden/runs/wokwi/final $CELLS/lib --sdf build/filled
+    cp -r build/harden/runs/wokwi/final/nl build/filled/
+    scripts/sdf_sim.sh build/filled $CELLS/verilog "0 1 2 3"
+
+`$CELLS` is `libs.ref/sg13cmos5l_stdcell` in the PDK.
+
+The normal timing report assumes a clock period, and reports zero delay in the
+control ring because it is a loop. `click_timing.py` calculates the delays from
+the cell library and the extracted wires. Always run it on a new layout.
 
 See [docs/info.md](docs/info.md) for how it works and the pinout.

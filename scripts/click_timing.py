@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""Timing check of the self-timed control on the finished layout.
+
+usage: click_timing.py runs/wokwi/final path/to/sg13cmos5l_stdcell/lib
+           [--margin 1.10] [--paths] [--compare] [--sdf OUTDIR]
+
+  --paths    print the slowest and the shortest path behind the main checks
+  --compare  compare the gate delays with those OpenSTA wrote to the SDF files
+  --sdf      write SDF files in which delays that OpenSTA left at zero are
+             filled in, for scripts/sdf_sim.sh
+
+Normal timing analysis needs to be told the clock period; here the period is a
+result, and the control is a loop, which such tools cut open. This script reads
+the netlist, the extracted wires (SPEF) and the cell library, calculates all
+delays with the library's own tables, and follows one step of the CPU, from the
+demux firing at time 0. Rising and falling edges are kept apart. Setup, hold
+and minimum pulse width come from the library too, at the actual slopes.
+
+Every check compares the earliest arrival of one signal with the latest of
+another, in the same corner. The margin covers variation on the chip. The exit
+status is 0 if everything holds at the slowest delay setting, dly=3.
+"""
+import argparse
+import math
+import re
+import sys
+from bisect import bisect_right
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+RISE, FALL = 0, 1
+EDGE = "^v"
+EARLY, LATE = 0, 1
+PORT_SLEW = 0.5  # ns, at the input pins of the chip
+
+
+# ------------------------------------------------------------- Cell library
+class Table:
+    def __init__(self, group):
+        def nums(key):
+            return [float(x) for x in re.findall(r"[-+.\deE]+", " ".join(group.get(key, [])))]
+        self.x, self.y, v = nums("index_1"), nums("index_2"), nums("values")
+        n = len(self.y) or 1
+        self.v = [v[i:i + n] for i in range(0, len(v), n)]
+
+    @staticmethod
+    def _at(axis, p):
+        """Interval and position in it; beyond the ends the slope continues."""
+        if len(axis) < 2:
+            return 0, 0.0
+        i = min(max(bisect_right(axis, p) - 1, 0), len(axis) - 2)
+        return i, (p - axis[i]) / (axis[i + 1] - axis[i])
+
+    def __call__(self, x, y=0.0):
+        i, a = self._at(self.x, x)
+        j, b = self._at(self.y, y)
+        r0, r1 = self.v[i], self.v[min(i + 1, len(self.v) - 1)]
+        k = min(j + 1, len(r0) - 1)
+        return (1 - a) * ((1 - b) * r0[j] + b * r0[k]) + a * ((1 - b) * r1[j] + b * r1[k])
+
+
+def parse_group(tokens, pos):
+    """Liberty group body -> {"attr": [values], "group": [(args, body), ...]}"""
+    out = {}
+    while True:
+        m = tokens[pos]
+        pos += 1
+        if m[0] == "}":
+            return out, pos
+        name, args, colon, opens = m[1], m[2], m[3], m[4]
+        if opens:
+            body, pos = parse_group(tokens, pos)
+            out.setdefault("{" + name, []).append(((args or "").strip(' "'), body))
+        else:
+            out.setdefault(name, []).append((colon if colon is not None else args).strip(' "'))
+
+
+class Library:
+    TOKEN = re.compile(r'(\w+)\s*(?:\(([^)]*)\)\s*(?:;|(?=\{))?|:\s*((?:"[^"]*"|[^;"])*);)\s*(\{)?|\}')
+
+    def __init__(self, path, used):
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S).replace("\\\n", " ")
+        self.cells = {}
+        for part in re.split(r"\n\s*cell\s*\(", text)[1:]:
+            name = part[:part.index(")")].strip(' "')
+            if name not in used:
+                continue
+            tokens = [m for m in self.TOKEN.finditer(part, part.index("{") + 1)]
+            self.cells[name] = self.cell(parse_group(tokens, 0)[0])
+        missing = used - set(self.cells)
+        if missing:
+            raise SystemExit(f"{path.name}: no cells {sorted(missing)}")
+
+    @staticmethod
+    def cell(g):
+        c = {"cap": {}, "out": set(), "arcs": [], "limit": []}
+        for pin, p in g.get("{pin", []):
+            c["cap"][pin] = float(p.get("capacitance", ["0"])[0])
+            if p["direction"][0] == "output":
+                c["out"].add(pin)
+            for _, t in p.get("{timing", []):
+                kind = t.get("timing_type", ["combinational"])[0]
+                rel = t["related_pin"][0]
+                tab = {k[1:]: Table(v[0][1]) for k, v in t.items() if k[0] == "{"}
+                if pin not in c["out"]:
+                    c["limit"].append((kind, pin, rel, tab))
+                elif kind in ("combinational", "rising_edge", "falling_edge"):
+                    sense = t.get("timing_sense", ["non_unate"])[0]
+                    for oe, w in ((RISE, "rise"), (FALL, "fall")):
+                        if f"cell_{w}" not in tab:
+                            continue
+                        if kind == "rising_edge":
+                            ins = [RISE]
+                        elif kind == "falling_edge":
+                            ins = [FALL]
+                        else:
+                            ins = {"positive_unate": [oe], "negative_unate": [1 - oe]}.get(sense, [RISE, FALL])
+                        for ie in ins:
+                            c["arcs"].append((rel, ie, pin, oe, tab[f"cell_{w}"], tab[f"{w}_transition"]))
+        return c
+
+
+# ------------------------------------------------------------- Netlist, wires
+def clean(name):
+    return name.replace("\\", "").strip()
+
+
+def read_netlist(path):
+    """instance -> (cell type, {pin: net})"""
+    inst = {}
+    text = path.read_text()
+    for m in re.finditer(r"^\s*(sg13\w+)\s+(\\\S+\s|\w+)\s*\((.*?)\);", text, re.M | re.S):
+        if re.search(r"_(fill|decap|antenna)", m[1]):
+            continue
+        pins = {p: clean(n) for p, n in re.findall(r"\.(\w+)\s*\(\s*(\\\S+\s|[^)]*?)\s*\)", m[3])}
+        inst[clean(m[2])] = (m[1], pins)
+    return inst
+
+
+def read_spef(path):
+    """net -> (wire capacitance, {node: capacitance}, [(node, node, kohm)])"""
+    names, nets = {}, {}
+    net = section = None
+
+    def node(tok):
+        base, _, tail = tok.partition(":")
+        return names.get(base, base) + (":" + tail if tail else "")
+
+    for line in path.read_text().splitlines():
+        w = line.split()
+        if not w:
+            continue
+        if w[0] == "*NAME_MAP":
+            section = "names"
+        elif w[0] == "*D_NET":
+            net = nets[names[w[1]]] = (float(w[2]), defaultdict(float), [])
+            section = None
+        elif w[0] in ("*CONN", "*CAP", "*RES", "*END", "*PORTS"):
+            section = w[0]
+        elif section == "names" and len(w) == 2:
+            names[w[0]] = clean(w[1])
+        elif section == "*CAP":
+            # The other end of a coupling capacitor counts as a quiet neighbour
+            net[1][node(w[1])] += float(w[-1])
+        elif section == "*RES":
+            net[2].append((node(w[1]), node(w[2]), float(w[3]) / 1000))  # kohm * pF = ns
+    return nets
+
+
+# ------------------------------------------------------------- Delays
+class Design:
+    def __init__(self, inst, spef, lib):
+        self.inst, self.lib = inst, lib
+        self.kind = {i: c for i, (c, _) in inst.items()}
+        drivers, loads = {}, defaultdict(list)
+        for i, (c, pins) in inst.items():
+            for p, n in pins.items():
+                if p in lib.cells[c]["out"]:
+                    drivers[n] = (i, p)
+                elif p in lib.cells[c]["cap"]:
+                    loads[n].append((i, p))
+        # Arcs: from node -> [(to node, how)]; node = (pin name, edge)
+        self.load, self.wire = {}, {}
+        self.fwd, self.rev = defaultdict(list), defaultdict(list)
+
+        def arc(a, b, how):
+            self.fwd[a].append((b, how))
+            self.rev[b].append((a, how))
+
+        for n, (di, dp) in drivers.items():
+            total, caps, res = spef.get(n, (0.0, {}, []))
+            if loads[n] and n not in spef:
+                raise SystemExit(f"net {n} is not in the SPEF file")
+            pin_cap = {f"{i}:{p}": lib.cells[self.kind[i]]["cap"][p] for i, p in loads[n]}
+            drv = f"{di}/{dp}"
+            self.load[drv] = sum(caps.values()) + sum(pin_cap.values())
+            elmore = self.elmore(f"{di}:{dp}", caps, pin_cap, res)
+            for i, p in loads[n]:
+                key = f"{i}:{p}"
+                if res and key not in elmore:
+                    raise SystemExit(f"net {n}: {key} is not connected in the SPEF file")
+                for e in (RISE, FALL):
+                    arc((drv, e), (f"{i}/{p}", e), elmore.get(key, 0.0))
+        for i, (c, pins) in inst.items():
+            for ip, ie, op, oe, delay, slew in lib.cells[c]["arcs"]:
+                if ip in pins and op in pins:
+                    arc((f"{i}/{ip}", ie), (f"{i}/{op}", oe), (delay, slew, f"{i}/{op}"))
+        self.solve()
+
+    @staticmethod
+    def elmore(root, caps, pin_cap, res):
+        adj = defaultdict(list)
+        for a, b, r in res:
+            adj[a].append((b, r))
+            adj[b].append((a, r))
+        order, parent = [root], {root: (None, 0.0)}
+        for n in order:
+            for m, r in adj[n]:
+                if m not in parent:
+                    parent[m] = (n, r)
+                    order.append(m)
+        below = {n: caps.get(n, 0.0) + pin_cap.get(n, 0.0) for n in order}
+        for n in reversed(order[1:]):
+            below[parent[n][0]] += below[n]
+        t = {root: 0.0}
+        for n in order[1:]:
+            up, r = parent[n]
+            t[n] = t[up] + r * below[n]
+        return t
+
+    def components(self):
+        """Strongly connected components in topological order (Tarjan)."""
+        index, low, on, stack, out = {}, {}, set(), [], []
+        nodes = set(self.fwd) | set(self.rev)
+        for root in nodes:
+            if root in index:
+                continue
+            work = [(root, iter(self.fwd.get(root, ())))]
+            index[root] = low[root] = len(index)
+            stack.append(root)
+            on.add(root)
+            while work:
+                n, it = work[-1]
+                for m, _ in it:
+                    if m not in index:
+                        index[m] = low[m] = len(index)
+                        stack.append(m)
+                        on.add(m)
+                        work.append((m, iter(self.fwd.get(m, ()))))
+                        break
+                    if m in on:
+                        low[n] = min(low[n], index[m])
+                else:
+                    work.pop()
+                    if work:
+                        low[work[-1][0]] = min(low[work[-1][0]], low[n])
+                    if low[n] == index[n]:
+                        comp = []
+                        while True:
+                            m = stack.pop()
+                            on.discard(m)
+                            comp.append(m)
+                            if m == n:
+                                break
+                        out.append(comp)
+        return out[::-1]
+
+    def solve(self):
+        """Slopes and delays everywhere. A loop is repeated until it settles:
+        the slope after a gate hardly depends on the slope before it."""
+        self.slew = defaultdict(lambda: [PORT_SLEW, PORT_SLEW])
+        self.loops = []
+        for comp in self.components():
+            comp.reverse()
+            if len(comp) > 1:
+                self.loops.append(comp)
+                for n in comp:
+                    self.slew[n] = [0.1, 0.1]
+            for _ in range(100):
+                change = 0.0
+                for n in comp:
+                    if n not in self.rev:
+                        continue
+                    new = [math.inf, 0.0]
+                    for a, how in self.rev[n]:
+                        s = self.slew[a]
+                        for k in (EARLY, LATE):
+                            if isinstance(how, float):
+                                x = math.hypot(s[k], math.log(4) * how)  # 20-80 %
+                            else:
+                                x = how[1](s[k], self.load[how[2]])
+                            new[k] = min(new[k], x) if k == EARLY else max(new[k], x)
+                    change = max(change, *(abs(x - y) for x, y in zip(new, self.slew[n])))
+                    self.slew[n] = new
+                if len(comp) == 1 or change < 1e-5:
+                    break
+            else:
+                raise SystemExit(f"slopes do not settle in the loop at {comp[0]}")
+
+    def delay(self, a, how, late):
+        if isinstance(how, float):
+            return how if late else how * math.log(2)
+        d = [how[0](s, self.load[how[2]]) for s in self.slew[a]]
+        return max(d) if late else min(d)
+
+
+# ------------------------------------------------------------- Walker
+class Walk:
+    """Earliest or latest arrival at every node reachable from `start`.
+
+    start: {node: time}. The walk does not continue through nodes in `stop`
+    (except the start itself) or use arcs in `cut`. Loops that remain are an
+    error, reported with their pins: every loop has to be cut on purpose.
+    """
+
+    def __init__(self, design, start, late, stop=(), cut=()):
+        self.d, self.start = design, start
+        stop, cut = set(stop) - set(start), set(cut)
+
+        def nexts(n):
+            if n in stop:
+                return
+            for m, how in design.fwd.get(n, ()):
+                if m not in start and (n[0], m[0]) not in cut:
+                    yield m, how
+
+        state, order = {}, []
+        for s in start:
+            if s in state:
+                continue
+            state[s] = 1
+            work = [(s, nexts(s))]
+            while work:
+                n, it = work[-1]
+                for m, _ in it:
+                    if m not in state:
+                        state[m] = 1
+                        work.append((m, nexts(m)))
+                        break
+                    if state[m] == 1:
+                        path = [w[0] for w in work]
+                        loop = path[path.index(m):]
+                        raise SystemExit("uncut loop: " + " > ".join(p + EDGE[e] for p, e in loop))
+                else:
+                    state[n] = 2
+                    order.append(n)
+                    work.pop()
+        self.t, self.back = dict(start), {}
+        for n in reversed(order):
+            for m, how in nexts(n):
+                x = self.t[n] + design.delay(n, how, late)
+                if m not in self.t or (x > self.t[m] if late else x < self.t[m]):
+                    self.t[m] = x
+                    self.back[m] = n
+
+    def at(self, pin, edge=None):
+        """Arrival at a pin, for one edge or for the worst/first of both"""
+        return self.t[(pin, edge)]
+
+    def path(self, node):
+        out = [node]
+        while node in self.back:
+            node = self.back[node]
+            out.append(node)
+        return "\n".join(f"        {self.t[(p, e)]:7.3f} {EDGE[e]} {p}  ({self.d.kind.get(p.rsplit('/', 1)[0], '')[11:]})"
+                         for p, e in reversed(out) if p.rsplit("/", 1)[1] in ("X", "Y", "Q") or (p, e) in (out[0], out[-1]))
+
+
+# ------------------------------------------------------------- Checks
+class Checker:
+    def __init__(self, d, margin, paths):
+        self.d, self.margin, self.paths, self.ok = d, margin, paths, True
+        self.ff = {i for i, c in d.kind.items() if "_dfrb" in c}
+        self.latch = {i for i, c in d.kind.items() if "_dlhrq" in c and i.endswith("u_latch")}
+        self.gates = {i for i in d.kind if re.search(r"u_rf\..*u_gate$", i)}
+        self.regs = {(f"{i}/{p}", e) for i in d.kind if re.search("_df|_dl[hl]", d.kind[i])
+                     for p in ("D", "CLK", "GATE", "GATE_N") for e in (RISE, FALL)}
+        self.lines = []
+
+    def say(self, s):
+        self.lines.append(s)
+
+    def inst(self, tail):
+        hits = [i for i in self.d.kind if i.endswith("." + tail)]
+        if len(hits) != 1:
+            raise SystemExit(f"{tail}: expected one cell, found {hits}")
+        return hits[0]
+
+    def limit(self, inst, kind, pin, edge, ref_edge=None, ref=None):
+        """Library limit at the slopes of this layout, the worst of early/late"""
+        w = "rise_constraint" if edge == RISE else "fall_constraint"
+        found = [t[w] for k, p, _, t in self.d.lib.cells[self.d.kind[inst]]["limit"] if k == kind and p == pin and w in t]
+        if not found:
+            raise SystemExit(f"{self.d.kind[inst]}: no {kind} for {pin} in the library")
+        s = self.d.slew[(f"{inst}/{pin}", edge)]
+        r = self.d.slew[(f"{inst}/{ref}", ref_edge)] if ref else [0.0]
+        return max(t(a, b) for t in found for a in s for b in r)
+
+    def after(self, name, early, late, note=""):
+        """early must come after late, with the margin on the late side"""
+        good = early > late + (self.margin - 1) * abs(late)
+        self.ok &= good
+        self.say(f"  {name:7s} {early:6.2f} after {late:6.2f}  slack {early - late:5.2f} ns  {'ok' if good else 'TOO SHORT'}  {note}")
+
+    def run(self):
+        d, regs = self.d, self.regs
+        both = (RISE, FALL)
+        x = {k: self.inst(v) for k, v in dict(
+            droot="u_ctrl.u_d_root.u_root", d="u_ctrl.u_d.u_ff", r="u_ctrl.u_r.u_ff", w="u_ctrl.u_w.u_ff",
+            join="u_ctrl.u_join.u_and", tap="u_ctrl.u_delay.u_tap.u_mux", dfull="u_ctrl.u_d_full.u_full",
+            wfull="u_ctrl.u_w_full.u_full").items()}
+        blocks = sorted(int(m[1]) for i in d.kind if (m := re.search(r"u_ctrl\.g_ch\[(\d+)\]\.u_go\.", i)))
+        root = {b: self.inst(f"u_ctrl.g_ch[{b}].u_blk_root.u_root") for b in blocks}
+        ack = {b: self.inst(f"u_ctrl.g_ch[{b}].u_ack.u_ff") for b in blocks}
+        go = {b: self.inst(f"u_ctrl.g_ch[{b}].u_go.u_full") for b in blocks}
+        d0 = (f"{x['droot']}/X", RISE)
+        control = {i for i in self.ff if ".u_ctrl." in i}
+
+        def walk(start, late, stop=(), cut=()):
+            return Walk(d, start, late, regs | set(stop), cut)
+
+        def clocks(w):
+            return {n: t for n, t in w.t.items() if n[0].endswith("/CLK") and n[1] == RISE}
+
+        # The demux fires; its requests fire the blocks. Clocks inside a block
+        # are kept relative to the root of that block.
+        dem = {k: clocks(walk({d0: 0.0}, k)) for k in both}
+        fire = {k: walk(dem[k], k, stop=[(f"{root[b]}/X", e) for b in blocks for e in both]) for k in both}
+        t_root = {k: {b: fire[k].t[(f"{root[b]}/X", RISE)] for b in blocks} for k in both}
+        local = {k: {b: clocks(walk({(f"{root[b]}/X", RISE): 0.0}, k)) for b in blocks} for k in both}
+        clk = {k: {n: t_root[k][b] + t for b in blocks for n, t in local[k][b].items()} for k in both}
+        # Data of all blocks. The acknowledges only count in the control ring.
+        ack_q = {(f"{ack[b]}/CLK", RISE) for b in blocks}
+        go_b = [(f"{g}/{p}", f"{g}/X") for g in go.values() for p in ("A", "B")]
+        slow = walk({n: t for n, t in clk[LATE].items() if n not in ack_q}, LATE)
+
+        def setup(ff_clk, worst=True):
+            """[(time needed between two firings, D node)]"""
+            out = []
+            for (pin, _), early in ff_clk.items():
+                i = pin[:-4]
+                for e in both:
+                    if (f"{i}/D", e) in slow.t:
+                        out.append((slow.t[(f"{i}/D", e)] + self.limit(i, "setup_rising", "D", e, RISE, "CLK") - early, (f"{i}/D", e)))
+            return max(out)
+
+        need, need_at = setup({n: t for n, t in clk[EARLY].items() if n not in ack_q})
+        dneed, dneed_at = setup(dem[EARLY])
+        enable = {(f"{g}/B", e) for g in self.gates for e in both} & set(slow.t)
+        lat_d = {(f"{i}/D", e) for i in self.latch for e in both} & set(slow.t)
+        wneed, wneed_at = max((slow.t[n], n) for n in enable | lat_d)
+        self.say(f"  blocks fire {min(t_root[EARLY].values()):.2f}-{max(clk[LATE].values()):.2f} ns after the demux; "
+                 f"needed: step {need:.2f}, block select {dneed:.2f}, register file input {wneed:.2f} ns")
+        if self.paths:
+            self.say("      slowest path to a block:\n" + slow.path(need_at))
+
+        # The control ring, one flip-flop at a time, for each tap of the delay.
+        # Rising and falling phases alternate, so the faster one counts.
+        aq = walk({(f"{ack[0]}/CLK", RISE): clk[EARLY][(f"{ack[0]}/CLK", RISE)]}, EARLY, cut=go_b)
+        r0 = aq.t[(f"{x['r']}/CLK", RISE)]
+        taps = [f"{x['tap']}/A{i}" for i in range(4)]
+        selects = [(f"{x['tap']}/S{i}", f"{x['tap']}/X") for i in (0, 1)]
+        wroots = [self.inst(f"u_ctrl.g_w[{i}].u_w_root.u_root") for i in range(4)]
+        after_w = walk({(f"{x['w']}/CLK", RISE): 0.0}, EARLY, stop=[d0], cut=[(f"{x['wfull']}/{p}", f"{x['wfull']}/X") for p in "AB"])
+        gate_a = [(f"{g}/A", RISE) for g in self.gates]
+        for i in range(4):
+            ring = walk({(f"{x['r']}/CLK", RISE): r0}, EARLY, stop=[(f"{x['join']}/X", e) for e in both],
+                        cut=selects + [(p, f"{x['tap']}/X") for p in taps if p != taps[i]])
+            pulse = min(ring.t[n] for n in gate_a)
+            period = ring.t[(f"{x['w']}/CLK", RISE)] + after_w.t[d0]
+            good = period > need * self.margin and period > dneed * self.margin and pulse > wneed * self.margin
+            if i == 3:  # the faster settings are there to find the limit
+                self.ok &= good
+            self.say(f"  dly={i}   period {period:6.2f} ns ({1000 / period:3.0f} MHz)  period/needed: step {period / need:4.2f}  "
+                     f"block select {period / dneed:4.2f}  write {pulse / wneed:4.2f}   {'ok' if good else 'TOO SHORT'}")
+
+        # Hold. Within a block both sides start at its root, else at the demux.
+        worst = {}
+        for b in blocks:
+            start = {n: t for n, t in local[EARLY][b].items() if n not in ack_q}
+            if not start:
+                continue
+            fast = walk(start, EARLY)
+            for (pin, e), t in fast.t.items():
+                i, _, p = pin.rpartition("/")
+                if p != "D" or i not in self.ff or i in control:
+                    continue
+                c = (f"{i}/CLK", RISE)
+                h = self.limit(i, "hold_rising", "D", e, RISE, "CLK")
+                if c in local[LATE][b]:
+                    kind, early, late = "hold", t, local[LATE][b][c] + h
+                elif c in clk[LATE]:
+                    kind, early, late = "hold-x", t_root[EARLY][b] + t, clk[LATE][c] + h
+                else:
+                    continue
+                slack = early - late - (self.margin - 1) * abs(late)
+                if kind not in worst or slack < worst[kind][0]:
+                    worst[kind] = (slack, early, late, (pin, e), fast)
+        for kind, text in (("hold", "inside a block"), ("hold-x", "between blocks")):
+            _, early, late, n, fast = worst[kind]
+            self.after(kind, early, late, f"{text}: {n[0]}")
+            if self.paths:
+                self.say(fast.path(n))
+
+        # Register file latches: closed before the next step changes anything
+        wq = {(f"{x['w']}/Q", e): 0.0 for e in both}
+        shut = walk(wq, LATE, stop=[(f"{x['dfull']}/A", e) for e in both])
+        close = max(shut.t[(f"{i}/GATE", FALL)] + max(self.limit(i, "hold_falling", "D", e, FALL, "GATE") for e in both)
+                    for i in self.latch)
+        reopen = walk(wq, EARLY, stop=[(f"{x['wfull']}/B", e) for e in both]).t[d0]
+        fast = walk({n: t for n, t in clk[EARLY].items() if n not in ack_q}, EARLY)
+        self.after("latch", reopen + min(fast.t[n] for n in enable | lat_d), close, "write pulse over, against new data")
+
+        # Join: every other block looks busy before block 0 says it is done
+        busy = walk(dem[LATE], LATE, stop=[(f"{root[b]}/X", e) for b in blocks for e in both])
+        self.after("join", aq.t[(f"{x['join']}/A", RISE)], busy.t[(f"{x['join']}/B", FALL)], "block 0 done, against the others busy")
+
+        # Pulse widths at the registers: the pulse ends when its flip-flop has toggled
+        def width(src, ff, gate, regs_at):
+            """Worst of (width - limit) for a pulse that starts at src (rising)"""
+            up = walk({(src, RISE): 0.0}, LATE)
+            on = walk({(src, RISE): 0.0}, EARLY).t[(f"{ff}/CLK", RISE)]
+            q = walk({(f"{ff}/CLK", RISE): on}, EARLY, stop=[(f"{gate}/A", e) for e in both])
+            out = []
+            for i, p in regs_at(up):
+                if (f"{i}/{p}", FALL) in q.t:
+                    out.append((q.t[(f"{i}/{p}", FALL)] - up.t[(f"{i}/{p}", RISE)], self.limit(i, "min_pulse_width", p, RISE), i))
+            return min(out, key=lambda o: o[0] - o[1] * self.margin)
+
+        def ff_pins(w):
+            return [(n[0][:-4], "CLK") for n in w.t if n[0].endswith("/CLK") and n[1] == RISE]
+
+        res = [width(f"{go[b]}/X", ack[b], go[b], ff_pins) + (f"block {b}",) for b in blocks]
+        res.append(width(f"{x['dfull']}/X", x["d"], x["dfull"], ff_pins) + ("demux",))
+        res.append(width(f"{x['wfull']}/X", x["w"], x["wfull"], lambda w: [(i, "GATE") for i in self.latch]) + ("register file",))
+        w, lim, i, name = min(res, key=lambda o: o[0] - o[1] * self.margin)
+        self.after("pulse", w, lim, f"narrowest, {name}: {i}")
+        return self.ok
+
+
+# ------------------------------------------------------------- SDF
+def sdf_arcs(text):
+    """Yield (match, instance, from pin, to pin) of every IOPATH"""
+    inst = ""
+    for m in re.finditer(r"\(INSTANCE\s*([^)\s]*)\s*\)|\(IOPATH\s+(\([^)]*\)|\S+)\s+(\S+)\s+((?:\([^)]*\)\s*)+)\)", text):
+        if m[1] is not None:
+            inst = clean(m[1])
+        else:
+            yield m, inst, m[2].strip("()").split()[-1], m[3]
+
+
+def gate_delays(d, i, a, b):
+    """[rise (min, max), fall (min, max)] of one gate input to its output"""
+    out = []
+    for oe in (RISE, FALL):
+        v = [d.delay(n, how, late) for n, how in d.rev.get((f"{i}/{b}", oe), ()) if n[0] == f"{i}/{a}" for late in (0, 1)]
+        out.append((min(v), max(v)) if v else None)
+    return out
+
+
+def compare(d, text):
+    ratio, zero = [], 0
+    for m, i, a, b in sdf_arcs(text):
+        if a == "RESET_B" or i not in d.kind:
+            continue
+        v = [float(x) for x in re.findall(r":([\d.]+)\)", m[4])]
+        mine = [x[1] for x in gate_delays(d, i, a, b) if x]
+        if not v or not mine:
+            continue
+        if max(v) == 0:
+            zero += 1
+        elif max(v) > 0.03:
+            ratio.append(max(mine) / max(v))
+    ratio.sort()
+    n = len(ratio)
+    return (f"  against OpenSTA, {n} gate delays: median {ratio[n // 2]:.3f}, 1 % {ratio[n // 100]:.3f}, "
+            f"99 % {ratio[-n // 100]:.3f}, extremes {ratio[0]:.2f}-{ratio[-1]:.2f}; OpenSTA has zero for {zero} more")
+
+
+def fill(d, text):
+    out, pos = [], 0
+    for m, i, a, b in sdf_arcs(text):
+        if a == "RESET_B" or i not in d.kind or re.search(r"[1-9]", m[4]):
+            continue
+        v = gate_delays(d, i, a, b)
+        if all(v):
+            out += [text[pos:m.start(4)], " ".join(f"({lo:.3f}:{(lo + hi) / 2:.3f}:{hi:.3f})" for lo, hi in v)]
+            pos = m.end(4)
+    return "".join(out) + text[pos:]
+
+
+def corner(job):
+    name, lib, final, args = job
+    inst = read_netlist(next(final.glob("nl/*.nl.v")))
+    d = Design(inst, read_spef(next(final.glob("spef/nom*/*.spef"))), Library(lib, {c for c, _ in inst.values()}))
+    c = Checker(d, args.margin, args.paths)
+    ok = c.run()
+    lines = [f"\n{name}"] + c.lines
+    if args.compare or args.sdf:
+        text = next(final.glob(f"sdf/{name}/*.sdf")).read_text()
+        if args.compare:
+            lines.append(compare(d, text))
+        if args.sdf:
+            out = args.sdf / "sdf" / name
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "filled.sdf").write_text(fill(d, text))
+    return ok, "\n".join(lines)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("final", type=Path)
+    p.add_argument("lib", type=Path)
+    p.add_argument("--margin", type=float, default=1.10)
+    p.add_argument("--paths", action="store_true")
+    p.add_argument("--compare", action="store_true")
+    p.add_argument("--sdf", type=Path)
+    args = p.parse_args()
+    jobs = []
+    for f in sorted(args.final.glob("sdf/*/*.sdf")):
+        name = f.parent.name
+        libs = list(args.lib.glob(f"*_{name.split('_', 1)[1]}.lib"))
+        if len(libs) != 1:
+            raise SystemExit(f"{name}: expected one library file, found {libs}")
+        jobs.append((name, libs[0], args.final, args))
+    if not jobs:
+        raise SystemExit(f"no corners under {args.final}/sdf")
+    with ProcessPoolExecutor() as pool:
+        results = list(pool.map(corner, jobs))
+    for _, text in results:
+        print(text)
+    sys.exit(not all(ok for ok, _ in results))
+
+
+if __name__ == "__main__":
+    main()

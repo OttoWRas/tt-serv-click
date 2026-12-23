@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v click_ring.v ring_cells.v latch_rf.v spi_mem.v serv/rtl/serv_alu.v serv/rtl/serv_bufreg2.v serv/rtl/serv_bufreg.v serv/rtl/serv_csr.v serv/rtl/serv_ctrl.v serv/rtl/serv_decode.v serv/rtl/serv_immdec.v serv/rtl/serv_mem_if.v serv/rtl/serv_rf_if.v serv/rtl/serv_state.v serv/rtl/serv_top.v serv/rtl/serv_rf_ram_if.v
+PROJECT_SOURCES = project.v click_serv.v click_ctrl.v click_rf.v click_cells.v spi_mem.v
 
 ifneq ($(GATES),yes)
 
@@ -20,7 +20,6 @@ else
 # Gate level simulation:
 SIM_BUILD				= sim_build/gl
 COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
 COMPILE_ARGS    += -DSIM
 # Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
 PDK ?= ihp-sg13cmos5l
@@ -29,7 +28,14 @@ PDK_LIBS_REF = $(PDK_ROOT)/$(PDK)/libs.ref
 VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_io/verilog/$(PDK_CELL_PREFIX)_io.v
 # Newer PDK versions ship the UDP (user-defined primitive) models in a separate file
 VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v)
-VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
+# The CPU times itself with gate delays, but the cell models have none. Use a
+# copy with 0.4 ns for a delay cell, 0.2 ns for a flip-flop, 0.02 ns for the rest.
+CELLS = $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
+CELLS_DELAY = $(PWD)/sim_build/cells_delay.v
+$(shell mkdir -p sim_build && awk '/^module/ {d = /_dlygate/ ? "0.4" : /_dfrb/ ? "0.2" : "0.02"} \
+	/=>/ {sub(/= *(0|\(0(\.0)?, *0(\.0)?\));/, "= " d ";")} {print}' $(CELLS) > $(CELLS_DELAY))
+COMPILE_ARGS    += -gspecify
+VERILOG_SOURCES += $(CELLS_DELAY)
 
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
