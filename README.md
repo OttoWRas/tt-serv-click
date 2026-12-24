@@ -25,8 +25,9 @@ memory interface makes its own, which pauses when there is nothing to do.
 
 `$CELLS` is `libs.ref/sg13cmos5l_stdcell` in the PDK.
 
-The normal timing report assumes a clock period, and reports zero delay in the
-control ring because it is a loop. `click_timing.py` calculates the delays from
-the cell library and the extracted wires. Always run it on a new layout.
+The normal timing report assumes a clock period. It cuts the control ring and
+the SPI clock, which are loops, so it cannot check them. `click_timing.py`
+calculates their delays from the cell library and the extracted wires. Always
+run it on a new layout.
 
 See [docs/info.md](docs/info.md) for how it works and the pinout.

@@ -552,7 +552,8 @@ class Checker:
 
         # Join: every other block looks busy before block 0 says it is done
         busy = walk(dem[LATE], LATE, stop=[(f"{root[b]}/X", e) for b in blocks for e in both])
-        self.after("join", aq.t[(f"{x['join']}/A", RISE)], busy.t[(f"{x['join']}/B", FALL)], "block 0 done, against the others busy")
+        late, pin = max((busy.t[(f"{x['join']}/{p}", FALL)], p) for p in "BCD" if (f"{x['join']}/{p}", FALL) in busy.t)
+        self.after("join", aq.t[(f"{x['join']}/A", RISE)], late, f"block 0 done, against the others busy: input {pin}")
 
         # Pulse widths at the registers: the pulse ends when its flip-flop has toggled
         def width(src, ff, gate, regs_at):

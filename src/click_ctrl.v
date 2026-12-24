@@ -49,8 +49,9 @@ module click_ctrl #(
   cc_empty u_taken (.req(ack0_dly), .ack(r), .x(taken));
   cc_full u_mem_empty (.req(mem_req_n), .ack(mem_ack), .x(mem_empty));
   cc_and4 u_j0 (.a(empty[1]), .b(empty[2]), .c(empty[3]), .d(mem_empty), .x(others0));
-  cc_and4 u_j1 (.a(empty[4]), .b(empty[5]), .c(empty[6]), .d(others0), .x(others1));
-  cc_and4 u_join (.a(taken), .b(others1), .c(1'b1), .d(1'b1), .x(click_a));
+  cc_and3 u_j1 (.a(empty[4]), .b(empty[5]), .c(empty[6]), .x(others1));
+  // No constant inputs here, for the same reason as at u_tick in spi_mem.sv
+  cc_and3 u_join (.a(taken), .b(others0), .c(others1), .x(click_a));
   cc_phase u_r (.clk(click_a), .rst_n(rst_n), .en(1'b1), .q(r));
 
   // Matched delay
