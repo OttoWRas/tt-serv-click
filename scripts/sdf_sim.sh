@@ -1,8 +1,9 @@
 #!/bin/bash
-# Run the first stage of the self-test on the final netlist with post-layout
+# Run the self-test on the final netlist with post-layout
 # delays, in three corners. The simulator does not check setup and hold; that is
 # what click_timing.py is for.
-# usage: sdf_sim.sh runs/wokwi/final path/to/sg13cmos5l_stdcell/verilog "0 1 2 3"
+# usage: sdf_sim.sh runs/wokwi/final path/to/sg13cmos5l_stdcell/verilog "0 1 2 3" [outputs]
+# outputs: 9 (default) is the first stage, 36 the whole test, about ten minutes
 set -u
 F=$1; L=$2; O=build/sdf; mkdir -p $O; rm -f $O/*.log
 # Icarus cannot annotate escaped names, so turn \a.b[0] into a_b_0_ everywhere.
@@ -15,5 +16,5 @@ for dir in "$F"/sdf/*/; do
 done
 wait
 for dir in "$F"/sdf/*/; do for d in $3; do echo "$(basename "$dir") $d"; done; done |
-  xargs -P 12 -L 1 sh -c "timeout 300 vvp $O/\$0.vvp +dly=\$1 > $O/\$0-\$1.log 2>&1 || true"
+  xargs -P 12 -L 1 sh -c "timeout 3000 vvp $O/\$0.vvp +dly=\$1 +n=${4:-9} > $O/\$0-\$1.log 2>&1 || true"
 for f in $O/*.log; do echo "$(basename "$f" .log)  $(grep -E 'PASS|FAIL' "$f" || echo 'no result')"; done

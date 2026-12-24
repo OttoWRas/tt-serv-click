@@ -41,6 +41,7 @@
             pkgs.iverilog # used by the Tiny Tapeout cocotb tests
             pkgs.llvmPackages.clang-unwrapped # RISC-V compiler for sw/
             pkgs.lld
+            pkgs.openvaf # transistor models for ngspice
             pkgs.llvm
             pkgs.uv # python tools (cocotb, LibreLane)
           ];

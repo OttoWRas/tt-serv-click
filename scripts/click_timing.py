@@ -2,7 +2,7 @@
 """Timing check of the self-timed control on the finished layout.
 
 usage: click_timing.py runs/wokwi/final path/to/sg13cmos5l_stdcell/lib
-           [--margin 1.10] [--paths] [--compare] [--sdf OUTDIR]
+           [--margin 1.20] [--paths] [--compare] [--sdf OUTDIR]
 
   --paths    print the slowest and the shortest path behind the main checks
   --compare  compare the gate delays with those OpenSTA wrote to the SDF files
@@ -17,8 +17,15 @@ demux firing at time 0. Rising and falling edges are kept apart. Setup, hold
 and minimum pulse width come from the library too, at the actual slopes.
 
 Every check compares the earliest arrival of one signal with the latest of
-another, in the same corner. The margin covers variation on the chip. The exit
-status is 0 if everything holds at the slowest delay setting, dly=3.
+another, in the same corner, and there are two targets for the margin:
+
+  step time     1.10 at the fastest delay setting and 1.50 at the next one.
+                It can still be changed on the finished chip.
+  fixed races   1.20 (--margin): hold, latch, join and pulse widths. Nothing
+                can change them later. SPICE gave pulses up to 9 % narrower
+                than calculated here, which the margin has to cover as well.
+
+The exit status is 0 if all targets are met.
 """
 import argparse
 import math
@@ -32,6 +39,7 @@ from pathlib import Path
 RISE, FALL = 0, 1
 EDGE = "^v"
 EARLY, LATE = 0, 1
+STEP_GOAL = [1.1, 1.5, 1.5, 1.5]  # for each delay setting
 PORT_SLEW = 0.5  # ns, at the input pins of the chip
 
 
@@ -358,11 +366,15 @@ class Walk:
         """Arrival at a pin, for one edge or for the worst/first of both"""
         return self.t[(pin, edge)]
 
-    def path(self, node):
+    def nodes(self, node):
         out = [node]
         while node in self.back:
             node = self.back[node]
             out.append(node)
+        return out
+
+    def path(self, node):
+        out = self.nodes(node)
         return "\n".join(f"        {self.t[(p, e)]:7.3f} {EDGE[e]} {p}  ({self.d.kind.get(p.rsplit('/', 1)[0], '')[11:]})"
                          for p, e in reversed(out) if p.rsplit("/", 1)[1] in ("X", "Y", "Q") or (p, e) in (out[0], out[-1]))
 
@@ -446,6 +458,7 @@ class Checker:
             return max(out)
 
         need, need_at = setup({n: t for n, t in clk[EARLY].items() if n not in ack_q})
+        self.slowest = slow.nodes(need_at)[::-1], slow.t  # for spice_path.py
         dneed, dneed_at = setup(dem[EARLY])
         enable = {(f"{g}/B", e) for g in self.gates for e in both} & set(slow.t)
         lat_d = {(f"{i}/D", e) for i in self.latch for e in both} & set(slow.t)
@@ -469,9 +482,9 @@ class Checker:
                         cut=selects + [(p, f"{x['tap']}/X") for p in taps if p != taps[i]])
             pulse = min(ring.t[n] for n in gate_a)
             period = ring.t[(f"{x['w']}/CLK", RISE)] + after_w.t[d0]
-            good = period > need * self.margin and period > dneed * self.margin and pulse > wneed * self.margin
-            if i == 3:  # the faster settings are there to find the limit
-                self.ok &= good
+            goal = STEP_GOAL[i]
+            good = period > need * goal and period > dneed * goal and pulse > wneed * goal
+            self.ok &= good
             self.say(f"  dly={i}   period {period:6.2f} ns ({1000 / period:3.0f} MHz)  period/needed: step {period / need:4.2f}  "
                      f"block select {period / dneed:4.2f}  write {pulse / wneed:4.2f}   {'ok' if good else 'TOO SHORT'}")
 
@@ -612,7 +625,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("final", type=Path)
     p.add_argument("lib", type=Path)
-    p.add_argument("--margin", type=float, default=1.10)
+    p.add_argument("--margin", type=float, default=1.20)
     p.add_argument("--paths", action="store_true")
     p.add_argument("--compare", action="store_true")
     p.add_argument("--sdf", type=Path)
