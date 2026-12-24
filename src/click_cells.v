@@ -46,11 +46,36 @@ module cc_empty (input wire req, input wire ack, output wire x);
 `endif
 endmodule
 
+module cc_and3 (input wire a, input wire b, input wire c, output wire x);
+`ifdef SIM_DELAYS
+  assign #0.12 x = a & b & c;
+`else
+  (* keep *) sg13cmos5l_and3_1 u_and (.A(a), .B(b), .C(c), .X(x));
+`endif
+endmodule
+
 module cc_and4 (input wire a, input wire b, input wire c, input wire d, output wire x);
 `ifdef SIM_DELAYS
   assign #0.12 x = a & b & c & d;
 `else
   (* keep *) sg13cmos5l_and4_1 u_and (.A(a), .B(b), .C(c), .D(d), .X(x));
+`endif
+endmodule
+
+module cc_or2 (input wire a, input wire b, output wire x);
+`ifdef SIM_DELAYS
+  assign #0.10 x = a | b;
+`else
+  (* keep *) sg13cmos5l_or2_1 u_or (.A(a), .B(b), .X(x));
+`endif
+endmodule
+
+// a or not b
+module cc_orn (input wire a, input wire b_n, output wire x);
+`ifdef SIM_DELAYS
+  assign #0.10 x = a | ~b_n;
+`else
+  (* keep *) sg13cmos5l_nand2b_1 u_orn (.A_N(a), .B(b_n), .Y(x));
 `endif
 endmodule
 

@@ -16,10 +16,11 @@ foreach pin [get_pins -hierarchical *u_blk_root*/X] {
 }
 set_clock_latency -source 0.6 [get_clocks $blocks]
 
-# Only the SPI interface runs on the external clock. The two sides talk through
-# synchronisers and data that is stable around every handshake.
-create_clock -name clk -period 20 [get_ports clk]
-set_clock_groups -asynchronous -group [get_clocks "demux $blocks"] -group {clk}
+# The pausible clock of the SPI interface. A tick takes at least its delay line,
+# which is longer than this period in the slow corner. The two sides exchange
+# data that is stable around every handshake; click_timing.py checks that.
+create_clock -name spi -period $period [get_pins -hierarchical *u_spi_root*/X]
+set_clock_groups -asynchronous -group [get_clocks "demux $blocks"] -group {spi}
 
 # Register file inputs must be ready when the write pulse comes, about 2 ns
 # before the end of a step.

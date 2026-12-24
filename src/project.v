@@ -1,8 +1,9 @@
 /*
  * A bit-serial RISC-V CPU (RV32E) without a clock, for Tiny Tapeout.
  *
- * The clk pin only drives the SPI memory interface. The CPU is a ring of click
- * stages that waits, without any switching, while memory is working.
+ * The CPU is a ring of click stages that waits, without any switching, while
+ * memory is working. The SPI memory interface makes its own clock, and pauses
+ * it when there is nothing to do. The clk pin is not used.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -37,13 +38,13 @@ module tt_um_serv_click (
   wire sck, cs_flash_n, cs_ram_n, sd_oe;
   wire [3:0] sd;
   spi_mem u_spi (
-      .clk(clk), .rst_n(rst_n), .req(req), .done(ack), .addr(addr), .seq(seq), .we(we), .sel(sel),
-      .wdata(wdata), .rdata(rdata), .sck(sck), .cs_flash_n(cs_flash_n), .cs_ram_n(cs_ram_n),
+      .rst_n(rst_n), .req(req), .done(ack), .addr(addr), .seq(seq), .we(we), .sel(sel),
+      .wdata(wdata), .rdata(rdata), .sck(sck), .sck_back(uio_in[3]), .cs_flash_n(cs_flash_n), .cs_ram_n(cs_ram_n),
       .sd_o(sd), .sd_oe(sd_oe), .sd_i({uio_in[5:4], uio_in[2:1]}));
 
   // Pinout of the QSPI Pmod. The second RAM is never selected.
   assign uio_out = {1'b1, cs_ram_n, sd[3:2], sck, sd[1:0], cs_flash_n};
   assign uio_oe  = {8{rst_n}} & {2'b11, {2{sd_oe}}, 1'b1, {2{sd_oe}}, 1'b1};
 
-  wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], 1'b0};
+  wire _unused = &{ena, clk, uio_in[7:6], uio_in[0], 1'b0};
 endmodule

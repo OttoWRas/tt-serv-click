@@ -21,9 +21,14 @@ another, in the same corner, and there are two targets for the margin:
 
   step time     1.10 at the fastest delay setting and 1.50 at the next one.
                 It can still be changed on the finished chip.
-  fixed races   1.20 (--margin): hold, latch, join and pulse widths. Nothing
-                can change them later. SPICE gave pulses up to 9 % narrower
-                than calculated here, which the margin has to cover as well.
+  fixed races   1.20 (--margin): hold, latch, join and pulse widths, and all
+                of the SPI interface. Nothing can change them later. SPICE gave
+                pulses up to 9 % narrower than calculated here, which the
+                margin has to cover as well.
+
+The SPI interface has a pausible clock that waits for its own SCK edge to come
+back through the pin. The checks take the shortest pin delay there can be, that
+of the unloaded pads alone; anything more only adds margin.
 
 The exit status is 0 if all targets are met.
 """
@@ -41,6 +46,10 @@ EDGE = "^v"
 EARLY, LATE = 0, 1
 STEP_GOAL = [1.1, 1.5, 1.5, 1.5]  # for each delay setting
 PORT_SLEW = 0.5  # ns, at the input pins of the chip
+# Both ways through a pad without load, fast corner of the IHP I/O library (ns)
+PIN = 1.2
+# Limits of the memories (W25Q128JV and APS6404L, the stricter one), in ns
+MEM_VALID, MEM_SETUP, MEM_HOLD, MEM_PERIOD, MEM_DESELECT = 6.0, 3.0, 3.0, 9.17, 10.0
 
 
 # ------------------------------------------------------------- Cell library
@@ -210,6 +219,13 @@ class Design:
                     raise SystemExit(f"net {n}: {key} is not connected in the SPEF file")
                 for e in (RISE, FALL):
                     arc((drv, e), (f"{i}/{p}", e), elmore.get(key, 0.0))
+        for n in set(loads) - set(drivers):  # input pins of the chip
+            if n in spef:
+                pin_cap = {f"{i}:{p}": lib.cells[self.kind[i]]["cap"][p] for i, p in loads[n]}
+                for key, t in self.elmore(n, spef[n][1], pin_cap, spef[n][2]).items():
+                    if key in pin_cap:
+                        for e in (RISE, FALL):
+                            arc((f"{n}/PORT", e), (key.replace(":", "/"), e), t)
         for i, (c, pins) in inst.items():
             for ip, ie, op, oe, delay, slew in lib.cells[c]["arcs"]:
                 if ip in pins and op in pins:
@@ -409,9 +425,9 @@ class Checker:
         r = self.d.slew[(f"{inst}/{ref}", ref_edge)] if ref else [0.0]
         return max(t(a, b) for t in found for a in s for b in r)
 
-    def after(self, name, early, late, note=""):
+    def after(self, name, early, late, note="", margin=None):
         """early must come after late, with the margin on the late side"""
-        good = early > late + (self.margin - 1) * abs(late)
+        good = early > late + ((margin or self.margin) - 1) * abs(late)
         self.ok &= good
         self.say(f"  {name:7s} {early:6.2f} after {late:6.2f}  slack {early - late:5.2f} ns  {'ok' if good else 'TOO SHORT'}  {note}")
 
@@ -477,11 +493,20 @@ class Checker:
         wroots = [self.inst(f"u_ctrl.g_w[{i}].u_w_root.u_root") for i in range(4)]
         after_w = walk({(f"{x['w']}/CLK", RISE): 0.0}, EARLY, stop=[d0], cut=[(f"{x['wfull']}/{p}", f"{x['wfull']}/X") for p in "AB"])
         gate_a = [(f"{g}/A", RISE) for g in self.gates]
+
+        def lap(i, late):
+            """From the join flip-flop to the demux, at delay setting i"""
+            ring = walk({(f"{x['r']}/CLK", RISE): 0.0}, late, stop=[(f"{x['join']}/X", e) for e in both],
+                        cut=selects + [(p, f"{x['tap']}/X") for p in taps if p != taps[i]])
+            rest = walk({(f"{x['w']}/CLK", RISE): 0.0}, late, stop=[d0], cut=[(f"{x['wfull']}/{p}", f"{x['wfull']}/X") for p in "AB"])
+            return ring.t[(f"{x['w']}/CLK", RISE)] + rest.t[d0]
+
         for i in range(4):
             ring = walk({(f"{x['r']}/CLK", RISE): r0}, EARLY, stop=[(f"{x['join']}/X", e) for e in both],
                         cut=selects + [(p, f"{x['tap']}/X") for p in taps if p != taps[i]])
             pulse = min(ring.t[n] for n in gate_a)
             period = ring.t[(f"{x['w']}/CLK", RISE)] + after_w.t[d0]
+            first_period = period if i == 0 else first_period
             goal = STEP_GOAL[i]
             good = period > need * goal and period > dneed * goal and pulse > wneed * goal
             self.ok &= good
@@ -549,7 +574,100 @@ class Checker:
         res.append(width(f"{x['wfull']}/X", x["w"], x["wfull"], lambda w: [(i, "GATE") for i in self.latch]) + ("register file",))
         w, lim, i, name = min(res, key=lambda o: o[0] - o[1] * self.margin)
         self.after("pulse", w, lim, f"narrowest, {name}: {i}")
+        if any(".u_spi_root." in i for i in d.kind):
+            self.spi(walk, clocks, width, ff_pins, clk, dem, slow, lap, first_period)
         return self.ok
+
+    def source(self, pin):
+        """The flip-flop behind a pin, through buffers and inverters"""
+        while not pin.endswith("/Q"):
+            before = {a[0] for e in (RISE, FALL) for a, _ in self.d.rev[(pin, e)]}
+            if len(before) != 1:
+                raise SystemExit(f"{pin}: expected one source, found {before}")
+            pin = before.pop()
+        return pin[:-2]
+
+    def spi(self, walk, clocks, width, ff_pins, clk, dem, slow, lap, period):
+        """The pausible clock of the SPI interface. Time 0 is a tick, at its root."""
+        d, both = self.d, (RISE, FALL)
+        cell = {k: self.inst(v) for k, v in dict(
+            root="u_spi_root.u_root", tick="u_tick.u_and", ready="u_ready.u_empty", early="u_early.u_empty",
+            sent="u_sent.u_full", back="u_back.u_full", pend="u_pend.u_full", busy="u_busy.u_dly",
+            join="u_ctrl.u_mem_empty.u_full", req="u_ctrl.u_mem_req.u_ff", r="u_ctrl.u_r.u_ff").items()}
+        tick = (f"{cell['root']}/X", RISE)
+        ck = {k: clocks(walk({tick: 0.0}, k)) for k in both}
+        ffs = {pin[:-4] for pin, _ in ck[LATE]}
+        sck, quiet = self.source(f"{cell['sent']}/A"), self.source(f"{cell['sent']}/B")
+        busy, done = self.source(f"{cell['busy']}/A"), self.source(f"{cell['join']}/B")
+        assert {sck, quiet, busy, done} <= ffs
+        driver = {n: f"{i}/{p}" for i, (c, pins) in d.inst.items() for p, n in pins.items() if p in d.lib.cells[c]["out"]}
+        sck_pin = driver["uio_out[3]"]
+        outputs = {driver[f"uio_out[{i}]"] for i in (0, 1, 2, 4, 5, 6)} | {driver[f"uio_oe[{i}]"] for i in (1, 2, 4, 5)}
+
+        # An edge starts the next tick when it reaches the end of the delay line
+        line_only = [(f"{cell[c]}/B", f"{cell[c]}/Y") for c in ("ready", "early")] + [(f"{cell['tick']}/{p}", f"{cell['tick']}/X") for p in "BC"]
+
+        def to_tick(start, cut=line_only):
+            return walk(start, EARLY, stop=[tick], cut=cut).t[tick]
+
+        def one(ff, k):
+            return {(f"{ff}/CLK", RISE): ck[k][(f"{ff}/CLK", RISE)]}
+
+        slow_s, fast_s = walk(ck[LATE], LATE), walk(ck[EARLY], EARLY)
+        out = {k: [walk(one(sck, k), k).t[(sck_pin, e)] for e in both] for k in both}
+        t_quiet = to_tick(one(quiet, EARLY))
+        t_sck = min(out[EARLY]) + PIN + to_tick({("uio_in[3]/PORT", e): 0.0 for e in both})
+        tmin = min(t_quiet, t_sck)
+        self.say(f"  SPI: a tick takes {t_quiet:.2f} ns, SCK at most {500 / t_sck:.0f} MHz (half a period {t_sck:.2f} ns; more pin delay adds to it)")
+
+        def setup(w, ff_clk):
+            return max((w.t[(f"{pin[:-4]}/D", e)] + self.limit(pin[:-4], "setup_rising", "D", e, RISE, "CLK") - t, f"{pin[:-4]}/D")
+                       for (pin, _), t in ff_clk.items() for e in both if (f"{pin[:-4]}/D", e) in w.t)
+
+        def hold(w, ff_clk, shift=0.0):
+            """(new data, needed until, pin) with the least margin"""
+            return min(((w.t[(f"{pin[:-4]}/D", e)] + shift, t + self.limit(pin[:-4], "hold_rising", "D", e, RISE, "CLK"), f"{pin[:-4]}/D")
+                        for (pin, _), t in ff_clk.items() for e in both if (f"{pin[:-4]}/D", e) in w.t),
+                       key=lambda h: h[0] - h[1] - (self.margin - 1) * abs(h[1]))
+
+        need, at = setup(slow_s, ck[EARLY])
+        self.after("tick", tmin, need, f"against the slowest path: {at}")
+        early, late, at = hold(fast_s, ck[LATE])
+        self.after("hold", early, late, at)
+        w, lim, i = min((width(tick[0], f, cell["back"], ff_pins) for f in (sck, quiet, busy)), key=lambda o: o[0] - o[1] * self.margin)
+        self.after("pulse", w, lim, f"narrowest: {i}")
+
+        # Reset ends everywhere before the first tick
+        first = to_tick({("rst_n/PORT", RISE): 0.0})
+        up = walk({("rst_n/PORT", RISE): 0.0}, LATE)
+        need, at = max((up.t[(f"{i}/RESET_B", RISE)] + self.limit(i, "recovery_rising", "RESET_B", RISE, RISE, "CLK"), i) for i in ffs)
+        self.after("reset", first, need, f"first tick, against the end of reset at {at}")
+
+        # CPU to SPI: the address was launched one step before the request
+        req = {(f"{cell['req']}/CLK", RISE): dem[EARLY][(f"{cell['req']}/CLK", RISE)]}
+        asked = to_tick(req, cut=[(f"{cell['tick']}/{p}", f"{cell['tick']}/X") for p in "AB"])
+        need, at = setup(slow, ck[EARLY])
+        self.after("ask", period + asked, need, f"request, against the address: {at}", STEP_GOAL[0])
+        # SPI to CPU: done has to travel through the matched delay, the data does not
+        need, at = setup(slow_s, clk[EARLY])
+        joined = {k: walk(one(done, k), k).t[(f"{cell['r']}/CLK", RISE)] for k in both}
+        for i in (0, 1):
+            self.after("answer", joined[EARLY] + lap(i, EARLY), need, f"dly={i}, done against the data: {at}", STEP_GOAL[i])
+        # The word stays until the CPU has it: four ticks, of which one is an SCK edge
+        copied = {n: joined[LATE] + lap(3, LATE) + t for n, t in clk[LATE].items()}
+        early, late, at = hold(fast_s, copied, tmin + 2 * t_quiet + t_sck)
+        self.after("copy", early, late, f"next word shifts in, against the CPU at dly=3: {at}")
+
+        # The memories. Data is sampled two ticks after SCK fell.
+        data = walk({(f"uio_in[{i}]/PORT", e): 0.0 for i in (1, 2, 4, 5) for e in both}, LATE)
+        need, at = setup(data, ck[EARLY])
+        self.after("read", 2 * t_sck, max(out[LATE]) + PIN + MEM_VALID + need, f"sampled, against the memory's data: {at}")
+        self.after("send", tmin + out[EARLY][RISE], max(slow_s.t[(p, e)] for p in outputs for e in both if (p, e) in slow_s.t) + MEM_SETUP,
+                   "SCK rises, against data and selects")
+        self.after("keep", tmin + min(fast_s.t[(p, e)] for p in outputs for e in both if (p, e) in fast_s.t), out[LATE][RISE] + MEM_HOLD,
+                   "data and selects change, against SCK rising")
+        self.after("close", 3 * t_quiet, MEM_DESELECT, "flash deselected")
+        self.after("rate", 2 * t_sck, MEM_PERIOD, "SCK period, against the fastest the RAM takes", 1.0)
 
 
 # ------------------------------------------------------------- SDF

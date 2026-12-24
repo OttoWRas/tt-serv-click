@@ -8,7 +8,6 @@ the real timing is checked by scripts/click_timing.py and scripts/sdf_sim.sh.
 from pathlib import Path
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import Timer, ValueChange, with_timeout
 
 EXPECTED = [int(x, 16) for x in Path("expected.hex").read_text().split()]
@@ -18,12 +17,15 @@ STAGE = 9  # outputs per stage
 async def run(dut, dly):
     dut.ena.value = 1
     dut.ui_in.value = dly
-    dut.rst_n.value = 0
-    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
-    await Timer(205, "ns")
+    dut.clk.value = 0  # not used
     dut.rst_n.value = 1
+    await Timer(5, "ns")
+    dut.rst_n.value = 0  # without a clock, reset needs a real edge
+    await Timer(200, "ns")
+    dut.rst_n.value = 1
+    await Timer(1, "ns")
+    assert dut.uio_oe.value == 0b11001001  # the data pins come later
     await Timer(50, "ns")
-    assert dut.uio_oe.value == 0b11001001
     dut.ui_in.value = 0x5A
     for i, want in enumerate(EXPECTED[:STAGE]):
         await with_timeout(ValueChange(dut.uo_out), 3, "ms")

@@ -1,16 +1,15 @@
 // The self-test on the final netlist with post-layout delays.
-// plusargs: +dly=0..3  +n=outputs to check: 9 is the first stage, 36 is all
+// plusargs: those of qspi_pmod in spi_model.sv, and +dly=0..3  +n=outputs to check: 9 is the first stage, 36 is all
 `timescale 1ns / 1ps
 module tb_sdf;
   reg [7:0] ui, expected[0:63];
   wire [7:0] uio_in, uo, uio_out, uio_oe;
-  reg clk = 0, rst_n = 0;
+  reg rst_n = 1;
   integer dly = 3, n = 9, i;
 
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
-                        .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
+                        .uio_oe(uio_oe), .ena(1'b1), .clk(1'b0), .rst_n(rst_n));
   qspi_pmod #(.Init("build/sw/test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
-  always #10 clk = ~clk;
 
   initial begin
     $sdf_annotate(`SDF, dut);
@@ -18,7 +17,8 @@ module tb_sdf;
     if (!$value$plusargs("n=%d", n)) n = 9;
     $readmemh("build/sw/expected.hex", expected);
     ui = dly;
-    #205 rst_n = 1;
+    #5 rst_n = 0;  // without a clock, reset needs a real edge
+    #200 rst_n = 1;
     #50 ui = 8'h5a;
     for (i = 0; i < n; i = i + 1) begin
       @(uo) #5;  // let all eight pins settle

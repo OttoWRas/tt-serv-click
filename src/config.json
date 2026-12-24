@@ -36,7 +36,7 @@
   "SIGNOFF_SDC_FILE": "dir::click.sdc",
 
   "//": "Keep the resizer away from the gates of the asynchronous control",
-  "RSZ_DONT_TOUCH_RX": "u_ctrl\\..*u_(root|full|empty|and|dly|mux)$",
+  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi)\\..*u_(root|full|empty|and|dly|mux|or)$",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 

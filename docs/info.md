@@ -13,9 +13,14 @@ decoder, output) makes a local clock pulse from its request, so registers that
 do not change get no pulse at all.
 
 Memory is one more channel of the demux and the join. While it works, the CPU
-stands still with no switching. Only the SPI interface uses the `clk` pin. It
-moves four bits at a time, and keeps the flash selected after a fetch: if the
-next instruction follows on, it is read without a new command and address.
+stands still with no switching.
+
+The SPI interface makes its own clock, so the `clk` pin is not used. SCK is read
+back from its pin, and the next edge waits until the last one has returned and
+passed a delay line. SPI is therefore as fast as the pins allow. The clock
+pauses when there is nothing to do, and starts again on a request. Data moves
+four bits at a time. The flash stays selected after a fetch and the next word is
+read ahead, so instructions that follow on need no new command and address.
 
 | Address | |
 |---|---|
@@ -34,13 +39,16 @@ The memories need two things that the chip does not do itself:
 - **RAM, after every power-up:** wait 150 µs and send the reset commands 66 and
   99, as its datasheet asks, before `rst_n` is released.
 
-1. Hold `rst_n` low, run `clk` at 15 to 50 MHz (the RAM may only
-   be selected for 4 µs at a time), and set `ui[1:0]` to the delay
-   (3 is slowest).
+1. Pull `rst_n` low and set `ui[1:0]` to the delay (3 is slowest).
 2. Release `rst_n`. The setting is kept, and the pins become ordinary inputs.
 3. The self-test expects 0x5a on `ui` and writes the values in
    `test/expected.hex` to the output pins, one after the other.
 4. Lower the delay setting until the results go wrong to find the speed limit.
+
+SCK (`uio[3]`) must be free to follow the chip: if something else holds the pin,
+the clock stops. Keep its trace short, below about 15 cm: the echo of a longer
+one can look like another edge. Its frequency shows how fast the chip and the
+pins are.
 
 ## External hardware
 

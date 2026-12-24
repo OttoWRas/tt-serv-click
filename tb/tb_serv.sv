@@ -1,16 +1,15 @@
 // Runs the self-test program on the whole chip (make sim).
-// plusargs: +dly=0..3  +vcd
+// plusargs: +dly=0..3  +vcd, and those of qspi_pmod in spi_model.sv
 `timescale 1ns / 1ps
 module tb_serv;
   logic [7:0] ui, uio_in, uo, uio_out, uio_oe;
-  logic clk = 0, rst_n = 0;
+  logic rst_n = 1;
   int dly = 3, errors = 0, seen = 0, steps = 0;
   logic [7:0] expected[64];
 
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
-                        .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
+                        .uio_oe(uio_oe), .ena(1'b1), .clk(1'b0), .rst_n(rst_n));
 
-  always #10 clk = ~clk;  // 50 MHz, for the SPI side only
   qspi_pmod #(.Init("build/sw/test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
 
 `ifndef GL
@@ -30,7 +29,8 @@ module tb_serv;
     if ($test$plusargs("vcd")) begin $dumpfile("build/tb_serv/tb_serv.vcd"); $dumpvars; end
     $readmemh("build/sw/expected.hex", expected);
     ui = {6'd0, 2'(dly)};
-    #205 rst_n = 1;
+    #5 rst_n = 0;  // without a clock, reset needs a real edge
+    #200 rst_n = 1;
     #50 ui = 8'h5a;
     wait (seen == 36);
     #1000;
@@ -38,5 +38,5 @@ module tb_serv;
     $display("PASS dly=%0d  %0.0f us, %0d steps", dly, $realtime / 1000, steps);
     $finish;
   end
-  initial begin #60ms $fatal(1, "FAIL timeout dly=%0d after %0d outputs", dly, seen); end
+  initial begin #20ms $fatal(1, "FAIL timeout dly=%0d after %0d outputs", dly, seen); end
 endmodule
