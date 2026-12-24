@@ -6,15 +6,10 @@ module tb_sdf;
   wire [7:0] uio_in, uo, uio_out, uio_oe;
   reg clk = 0, rst_n = 0;
   integer dly = 3, n = 9, i;
-  wire miso_f, miso_r;
 
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
                         .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
-  spi_model #(.Init("build/sw/test.hex")) flash (
-      .cs_n(uio_out[0]), .sck(uio_out[3]), .mosi(uio_out[1]), .miso(miso_f));
-  spi_model #(.Writable(1)) ram (
-      .cs_n(uio_out[6]), .sck(uio_out[3]), .mosi(uio_out[1]), .miso(miso_r));
-  assign uio_in = {5'd0, uio_out[0] ? miso_r : miso_f, 2'd0};
+  qspi_pmod #(.Init("build/sw/test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
   always #10 clk = ~clk;
 
   initial begin

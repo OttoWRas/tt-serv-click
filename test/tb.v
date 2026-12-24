@@ -24,12 +24,7 @@ module tb ();
   wire [7:0] uio_oe;
 
   // Flash with the self-test program, and RAM, on the QSPI Pmod pins
-  wire miso_f, miso_r;
-  spi_model #(.Init("test.hex")) flash (
-      .cs_n(uio_out[0]), .sck(uio_out[3]), .mosi(uio_out[1]), .miso(miso_f));
-  spi_model #(.Writable(1)) ram (
-      .cs_n(uio_out[6]), .sck(uio_out[3]), .mosi(uio_out[1]), .miso(miso_r));
-  assign uio_in = {5'd0, uio_out[0] ? miso_r : miso_f, 2'd0};
+  qspi_pmod #(.Init("test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
 
   tt_um_serv_click user_project (
       .ui_in  (ui_in),

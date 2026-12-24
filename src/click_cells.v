@@ -6,6 +6,8 @@
  * typical-corner delays. This is the only PDK-specific file.
  * SPDX-License-Identifier: Apache-2.0
  */
+// The power pins of the cells are connected during layout, not here.
+/* verilator lint_off PINMISSING */
 `default_nettype none
 `timescale 1ns / 1ps
 
@@ -105,3 +107,4 @@ module rf_aoi22 (input wire a1, input wire a2, input wire b1, input wire b2, out
   (* keep *) sg13cmos5l_a22oi_1 u_aoi (.A1(a1), .A2(a2), .B1(b1), .B2(b2), .Y(y));
 `endif
 endmodule
+/* verilator lint_on PINMISSING */

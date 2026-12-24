@@ -13,7 +13,9 @@ decoder, output) makes a local clock pulse from its request, so registers that
 do not change get no pulse at all.
 
 Memory is one more channel of the demux and the join. While it works, the CPU
-stands still with no switching. Only the SPI interface uses the `clk` pin.
+stands still with no switching. Only the SPI interface uses the `clk` pin. It
+moves four bits at a time, and keeps the flash selected after a fetch: if the
+next instruction follows on, it is read without a new command and address.
 
 | Address | |
 |---|---|
@@ -24,8 +26,16 @@ stands still with no switching. Only the SPI interface uses the `clk` pin.
 ## How to test
 
 Connect the QSPI Pmod with a program in flash (`make sw` builds the self-test).
+The memories need two things that the chip does not do itself:
 
-1. Hold `rst_n` low, run `clk` at 50 MHz or less, and set `ui[1:0]` to the delay
+- **Flash, once:** set the non-volatile QE bit (commands 06, then 31 02). A
+  W25Q128JV with order code IM leaves the factory without it, and then does not
+  answer four-bit reads.
+- **RAM, after every power-up:** wait 150 µs and send the reset commands 66 and
+  99, as its datasheet asks, before `rst_n` is released.
+
+1. Hold `rst_n` low, run `clk` at 15 to 50 MHz (the RAM may only
+   be selected for 4 µs at a time), and set `ui[1:0]` to the delay
    (3 is slowest).
 2. Release `rst_n`. The setting is kept, and the pins become ordinary inputs.
 3. The self-test expects 0x5a on `ui` and writes the values in

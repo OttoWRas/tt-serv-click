@@ -8,7 +8,7 @@ by Olof Kindgren (ISC licence); the sequencing is new, and has no clock.
 - `src/click_serv.v`: the CPU, as seven click blocks
 - `src/click_rf.v`: 15 registers of 32 latches
 - `src/click_cells.v`: hand-placed cells, the only PDK-specific file
-- `src/spi_mem.v`: memory on SPI flash and PSRAM; the only part on `clk`
+- `src/spi_mem.v`: memory on 4-bit SPI flash and PSRAM; the only part on `clk`
 - `src/project.v`: Tiny Tapeout top level
 - `src/serv`: the original SERV, for reference; not part of the chip
 - `sw/`: self-test program

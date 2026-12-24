@@ -23,7 +23,7 @@ async def run(dut, dly):
     await Timer(205, "ns")
     dut.rst_n.value = 1
     await Timer(50, "ns")
-    assert dut.uio_oe.value == 0b11111011
+    assert dut.uio_oe.value == 0b11001001
     dut.ui_in.value = 0x5A
     for i, want in enumerate(EXPECTED[:STAGE]):
         await with_timeout(ValueChange(dut.uo_out), 3, "ms")

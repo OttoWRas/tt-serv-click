@@ -24,6 +24,9 @@ static __attribute__((noinline)) void show(int stage) {
   for (int i = 0; i < 4; i++) { out(x & 0x7f); out(0x80 | 0x40 | i); x >>= 8; }
 }
 
+// Loads from flash, between fetches from flash
+static const volatile uint32_t rom[3] = {0xcafe1234, 0x80017fff, 0x00ff55aa};
+
 volatile uint8_t b[16];
 volatile uint16_t hw[8];
 volatile uint32_t w[8];
@@ -36,6 +39,8 @@ int main(void) {
 
   mix(a + c); mix(a - c); mix(a ^ c); mix(a | c); mix(a & c);
   mix(a < c); mix(c < a); mix(sa < sb); mix(sb < sa); mix(sa < -5); mix(a < 77u);
+  mix(rom[0]); mix(rom[1]); mix(((const volatile uint8_t *)rom)[9]);
+  mix((uint32_t)(int32_t)((const volatile int16_t *)rom)[3]);
   show(1);
 
   for (int i = 0; i < 32; i += 5) { mix(a << i); mix(a >> i); mix((uint32_t)(sa >> i)); }

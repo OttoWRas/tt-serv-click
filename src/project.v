@@ -24,26 +24,26 @@ module tt_um_serv_click (
   always @(*) if (!rst_n) dly_sel = ui_in[1:0];
   /* verilator lint_on LATCH */
 
-  wire req, ack, we;
+  wire req, ack, we, seq;
   wire [24:0] addr;
   wire [3:0] sel;
   wire [31:0] wdata, rdata;
 
   click_serv u_cpu (
       .rst_n(rst_n), .dly_sel(dly_sel),
-      .mem_req(req), .mem_ack(ack), .mem_addr(addr), .mem_we(we), .mem_sel(sel),
+      .mem_req(req), .mem_ack(ack), .mem_addr(addr), .mem_seq(seq), .mem_we(we), .mem_sel(sel),
       .mem_wdata(wdata), .mem_rdata(rdata), .gpi(ui_in), .gpo(uo_out));
 
-  wire sck, cs_flash_n, cs_ram_n, mosi;
+  wire sck, cs_flash_n, cs_ram_n, sd_oe;
+  wire [3:0] sd;
   spi_mem u_spi (
-      .clk(clk), .rst_n(rst_n), .req(req), .done(ack), .addr(addr), .we(we), .sel(sel),
+      .clk(clk), .rst_n(rst_n), .req(req), .done(ack), .addr(addr), .seq(seq), .we(we), .sel(sel),
       .wdata(wdata), .rdata(rdata), .sck(sck), .cs_flash_n(cs_flash_n), .cs_ram_n(cs_ram_n),
-      .mosi(mosi), .miso(uio_in[2]));
+      .sd_o(sd), .sd_oe(sd_oe), .sd_i({uio_in[5:4], uio_in[2:1]}));
 
-  // Pinout of the QSPI Pmod. SD2 and SD3 are held high (no write protect, no
-  // hold), and the second RAM is never selected.
-  assign uio_out = {1'b1, cs_ram_n, 1'b1, 1'b1, sck, 1'b0, mosi, cs_flash_n};
-  assign uio_oe  = rst_n ? 8'b1111_1011 : 8'b0000_0000;
+  // Pinout of the QSPI Pmod. The second RAM is never selected.
+  assign uio_out = {1'b1, cs_ram_n, sd[3:2], sck, sd[1:0], cs_flash_n};
+  assign uio_oe  = {8{rst_n}} & {2'b11, {2{sd_oe}}, 1'b1, {2{sd_oe}}, 1'b1};
 
-  wire _unused = &{ena, uio_in[7:3], uio_in[1:0], 1'b0};
+  wire _unused = &{ena, uio_in[7:6], uio_in[3], uio_in[0], 1'b0};
 endmodule

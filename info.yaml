@@ -49,11 +49,11 @@ pinout:
 
   # Bidirectional pins
   uio[0]: "flash CS"
-  uio[1]: "SD0 (MOSI)"
-  uio[2]: "SD1 (MISO)"
+  uio[1]: "SD0"
+  uio[2]: "SD1"
   uio[3]: "SCK"
-  uio[4]: "SD2 (high)"
-  uio[5]: "SD3 (high)"
+  uio[4]: "SD2"
+  uio[5]: "SD3"
   uio[6]: "RAM A CS"
   uio[7]: "RAM B CS (unused)"
 

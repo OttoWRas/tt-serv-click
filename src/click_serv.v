@@ -28,6 +28,7 @@ module click_serv (
     output wire        mem_req,
     input  wire        mem_ack,
     output wire [24:0] mem_addr,
+    output wire        mem_seq,
     output wire        mem_we,
     output wire [ 3:0] mem_sel,
     output wire [31:0] mem_wdata,
@@ -51,6 +52,7 @@ module click_serv (
   reg       second;            // first pass of a two-pass instruction is done
   reg [4:0] cnt;               // bit number
   reg jump, cmp_r, add_cy, pc4_cy, off_cy, b1_cy, signbit_m, wb_now;
+  reg moved;                   // the next fetch does not follow the last access
   reg [7:0] wb;
   reg [31:0] pc;
   // Two registers are split over two blocks
@@ -183,7 +185,7 @@ module click_serv (
       state <= REQ;
       second <= 1'b0;
       cnt <= 5'd0;
-      {jump, cmp_r, add_cy, pc4_cy, off_cy, b1_cy, signbit_m, wb_now} <= 8'd0;
+      {jump, cmp_r, add_cy, pc4_cy, off_cy, b1_cy, signbit_m, wb_now, moved} <= 9'd0;
       wb <= 8'd0;
       b1_lo <= 2'd0;
       dat_hi <= 8'd0;
@@ -193,6 +195,7 @@ module click_serv (
       if (last) begin
         second <= first;
         jump <= first & take_branch;
+        moved <= jump | (second & mem_op & ~b1[25]);
       end
       cmp_r <= alu_cmp;
       add_cy <= add_c;
@@ -254,6 +257,7 @@ module click_serv (
 
   // ----------------------------------------------------------- Memory channel
   assign mem_addr = second ? {b1[24:2], 2'b00} : pc[24:0];
+  assign mem_seq = ~second & ~moved;
   assign mem_we = second & op[3];
   assign mem_wdata = dat;
   assign mem_sel = {(lsb == 2'b11) | f3[1] | (f3[0] & lsb[1]), (lsb == 2'b10) | f3[1],
