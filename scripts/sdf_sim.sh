@@ -3,7 +3,7 @@
 # delays, in three corners. The simulator does not check setup and hold; that is
 # what click_timing.py is for.
 # usage: sdf_sim.sh runs/wokwi/final path/to/sg13cmos5l_stdcell/verilog "0 1 2 3" [outputs]
-# outputs: 9 (default) is the first stage, 36 the whole test, about ten minutes
+# outputs: 9 (default) is the first stage, 36 the whole test, about a minute
 set -u
 F=$1; L=$2; O=build/sdf; mkdir -p $O; rm -f $O/*.log
 # Icarus cannot annotate escaped names, so turn \a.b[0] into a_b_0_ everywhere.

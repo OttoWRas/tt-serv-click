@@ -3,6 +3,7 @@
 
 usage: spice_ring.py runs/wokwi/final path/to/ihp-sg13cmos5l OUTFILE
            [--corner tt] [--vdd 1.2] [--temp 25] [--dly 0] [--fire 0,1,2] [--time 40]
+           [--write-only] [--seed N]
 
 Included as transistors: everything in u_ctrl, the clock trees of the blocks,
 and the register file byte with the narrowest write pulse. All their wires come
@@ -10,6 +11,11 @@ from the SPEF file, with coupling capacitors to ground. Every other cell input
 on those wires is a capacitor from the cell library. Which blocks fire is fixed
 by --fire; their request flip-flops toggle or keep their value accordingly. The
 memory channel starts the ring with one acknowledge edge and then stays idle.
+
+--write-only keeps just the write pulse: stage W, its tree and that register
+file byte, started by a source instead of the delay line, writing 1, 0 and 1.
+With --seed every transistor gets its own random mismatch; use a corner whose
+name ends in _mismatch.
 """
 import argparse
 import re
@@ -31,6 +37,8 @@ p.add_argument("--temp", type=float, default=25)
 p.add_argument("--dly", type=int, default=0)
 p.add_argument("--fire", default="0,1,2,3,4")
 p.add_argument("--time", type=float, default=40)
+p.add_argument("--write-only", action="store_true")
+p.add_argument("--seed", type=int)
 a = p.parse_args()
 fire = {int(x) for x in a.fire.split(",")}
 
@@ -61,6 +69,8 @@ def simple(i):
 
 
 real = {i for i in inst if ".u_ctrl." in i or re.search(re.escape(BYTE) + r"\.(u_gate|g_bit)", i)}
+if a.write_only:
+    real = {i for i in real if re.search(r"u_ctrl\.(u_w_full|u_w\.|g_w\[)|u_rf\.", i)}
 # Clock trees: buffers behind the roots
 todo = [i for i in real if i.endswith("u_root")]
 while todo:
@@ -92,6 +102,14 @@ lines = [f"* control ring of {a.final}, {a.corner} {a.vdd} V {a.temp} C, dly={a.
          f".lib {a.pdk}/libs.tech/ngspice/models/cornerMOSlv.lib mos_{a.corner}",
          f".temp {a.temp}",
          f"Vdd VDD 0 {a.vdd}", f"Vrst rst_n 0 pwl(0 0 1n 0 1.1n {a.vdd})", f"Vack mem_ack 0 pwl(0 0 3n 0 3.1n {a.vdd})"]
+if a.seed is not None:
+    # The cells do not ask for mismatch, and its default is off
+    body = {k: re.sub(r"^(X.*\bsg13_lv_[np]mos\b.*)$", r"\1 mm_ok=1", v, flags=re.M) for k, v in body.items()}
+    lines.insert(1, f".option seed={a.seed}")
+if a.write_only:
+    edges = [(3, 1), (10, 0), (17, 1)]  # each edge starts one write
+    lines += [f"Vreq request 0 pwl(0 0 " + " ".join(f"{t}n {a.vdd * (1 - v)} {t + 0.1}n {a.vdd * v}" for t, v in edges) + ")",
+              f"Vdat wdata 0 pwl(0 {a.vdd} 8n {a.vdd} 8.1n 0 15n 0 15.1n {a.vdd})"]
 lines += [body[c] for c in sorted({inst[i][0] for i in real})]
 nets, synthetic = set(), 0
 for n, i in enumerate(sorted(real)):
@@ -111,7 +129,7 @@ for n, i in enumerate(sorted(real)):
             lines += [f"Bs{n} s{n} 0 V={a.vdd}-V({q})" if on else f"Es{n} s{n} 0 {q} 0 1", f"Rs{n} s{n} d{n} 2k", f"Cs{n} d{n} 0 0.2p"]
             nodes.append(f"d{n}")
         elif "g_bit" in i and pin == "D" or "u_gate" in i and pin == "B":
-            nodes.append("VDD")
+            nodes.append("wdata" if a.write_only and pin == "D" else "VDD")
         else:
             nodes.append(nn(f"{i}:{pin}"))
             nets.add(pins[pin])
@@ -141,6 +159,10 @@ for net in sorted(nets):
             v = a.vdd * ("_tiehi" in inst[d][0])
         elif any("u_mem_empty" in i for i, _ in loads[net] if i in real):
             v = None
+        elif a.write_only and ".u_tap." in d:
+            lines.append(f"Ro{r} {src} request 100")
+            r += 1
+            continue
         else:
             raise SystemExit(f"net {net}, driven by {d} ({inst[d][0]}), needs a source")
         lines.append(f"Ro{r} {src} mem_ack 500" if v is None else f"Vo{r} {src} 0 {v}")
@@ -153,6 +175,8 @@ probe = {"demux": f"{ctl}u_d_root.u_root:X", "join": f"{ctl}u_join.u_and:X", "de
          "latch_q": f"{byte}.g_bit[2].u_bit.u_latch:Q", "demux_ff": f"{ctl}u_d.u_ff:CLK"}
 for b in range(7):
     probe[f"ck{b}"] = f"{ctl}g_ch[{b}].u_ack.u_ff:CLK"
+if a.write_only:
+    probe = {k: v for k, v in probe.items() if k in ("wroot", "latch_g", "latch_q")}
 for k, v in probe.items():
     i, pin = v.split(":")
     if i not in real or pin not in inst[i][1]:
@@ -162,5 +186,11 @@ save = " ".join(f"v(p_{k})" for k in probe)
 osdi = Path("build/osdi/psp103.osdi").resolve()
 lines += [f".tran 5p {a.time}n", ".option method=gear reltol=2e-3 rshunt=1e12", ".control", f"pre_osdi {osdi}", f"save {save}", "run",
           "set wr_singlescale", "set wr_vecnames", f"wrdata {a.out.with_suffix('.dat').resolve()} {save}", "quit", ".endc", ".end"]
+if a.write_only:
+    h = a.vdd / 2
+    meas = [f"meas tran w{n} trig v(p_latch_g) val={h} rise={n} targ v(p_latch_g) val={h} fall={n}" for n in (1, 2, 3)]
+    meas += [f"meas tran q{n} find v(p_latch_q) at={t}n" for n, t in ((1, 7), (2, 14), (3, 21))]
+    k = next(n for n, x in enumerate(lines) if x.startswith("wrdata"))
+    lines[k:k + 1] = meas
 a.out.write_text("\n".join(lines) + "\n")
 print(f"{a.out}: {len(real)} cells, {len(nets)} nets, {lumped} other inputs as capacitors, {synthetic} replaced D inputs")
