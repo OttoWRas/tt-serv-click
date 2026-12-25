@@ -23,6 +23,11 @@
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 
+  "//": "Setup slack to aim for before routing. The finished wires take 1.4 to 2.3 ns of it, and the",
+  "//": "path from the step counter through the register file to `taken` sets the speed of the CPU.",
+  "//": "At 4.5 it also works on hundreds of paths that do not matter, and at 5 the cells do not fit.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 3.0,
+
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
@@ -41,8 +46,9 @@
   "//": "Fixed places for the control ring, from scripts/place_ring.py",
   "MACRO_PLACEMENT_CFG": "dir::ring.cfg",
 
-  "//": "Keep the resizer away from the gates of the asynchronous control",
-  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi|timer)\\..*u_(root|full|empty|and|dly|mux|orn?|nand[12]|nor[12])$",
+  "//": "Keep the resizer away from the gates of the asynchronous control. Not u_spi.u_start:",
+  "//": "it is on the reset net, which needs buffers, and none can go in front of these cells",
+  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi|timer)\\..*u_(root|full|empty|and|dly|mux|or|nand[12]|nor[12])$|u_tim_ok\\.u_orn$",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
