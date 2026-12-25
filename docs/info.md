@@ -22,6 +22,12 @@ pauses when there is nothing to do, and starts again on a request. Data moves
 four bits at a time. The flash stays selected after a fetch and the next word is
 read ahead, so instructions that follow on need no new command and address.
 
+Both memories are kept in modes with short commands: the flash in continuous
+read mode, where a read starts with the address, and the RAM in QPI mode, where
+the command takes two SCK periods instead of eight. The chip sets this up after
+every reset (F5 and 35 to the RAM, FF and EB to the flash), whatever mode it
+finds them in.
+
 | Address | |
 |---|---|
 | 0x0000000 | flash, 16 MB; execution starts at 0 |
@@ -38,6 +44,10 @@ The memories need two things that the chip does not do itself:
   answer four-bit reads.
 - **RAM, after every power-up:** wait 150 µs and send the reset commands 66 and
   99, as its datasheet asks, before `rst_n` is released.
+
+After the chip has run, the memories stay in their fast modes until they lose
+power. To write a new program to the flash, hold `rst_n` low and first send it
+FF.
 
 1. Pull `rst_n` low and set `ui[1:0]` to the delay (3 is slowest).
 2. Release `rst_n`. The setting is kept, and the pins become ordinary inputs.

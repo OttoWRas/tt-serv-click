@@ -1,10 +1,12 @@
 // Runs the self-test program on the whole chip (make sim).
 // plusargs: +dly=0..3  +vcd, and those of qspi_pmod in spi_model.sv
+//           +again=N   first reset the chip N times at random moments; the
+//                      memories are not reset and stay in the mode they are in
 `timescale 1ns / 1ps
 module tb_serv;
   logic [7:0] ui, uio_in, uo, uio_out, uio_oe;
   logic rst_n = 1;
-  int dly = 3, errors = 0, seen = 0, steps = 0;
+  int dly = 3, errors = 0, seen = 0, steps = 0, again = 0;
   logic [7:0] expected[64];
 
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
@@ -32,6 +34,15 @@ module tb_serv;
     #5 rst_n = 0;  // without a clock, reset needs a real edge
     #200 rst_n = 1;
     #50 ui = 8'h5a;
+    void'($value$plusargs("again=%d", again));
+    repeat (again) begin
+      #($urandom_range(20000) * 1ns);
+      pmod.relax = 1;
+      rst_n = 0; ui = {6'd0, 2'(dly)};
+      #100 rst_n = 1; seen = 0;
+      pmod.relax = 0;
+      #50 ui = 8'h5a;
+    end
     wait (seen == 36);
     #1000;
     if (errors != 0) $fatal(1, "FAIL");

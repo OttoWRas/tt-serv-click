@@ -49,7 +49,7 @@ PORT_SLEW = 0.5  # ns, at the input pins of the chip
 # Both ways through a pad without load, fast corner of the IHP I/O library (ns)
 PIN = 1.2
 # Limits of the memories (W25Q128JV and APS6404L, the stricter one), in ns
-MEM_VALID, MEM_SETUP, MEM_HOLD, MEM_PERIOD, MEM_DESELECT = 6.0, 3.0, 3.0, 9.17, 10.0
+MEM_VALID, MEM_SETUP, MEM_HOLD, MEM_PERIOD, MEM_DESELECT, RAM_DESELECT = 6.0, 3.0, 3.0, 9.17, 10.0, 18.0
 
 
 # ------------------------------------------------------------- Cell library
@@ -668,6 +668,7 @@ class Checker:
         self.after("keep", tmin + min(fast_s.t[(p, e)] for p in outputs for e in both if (p, e) in fast_s.t), out[LATE][RISE] + MEM_HOLD,
                    "data and selects change, against SCK rising")
         self.after("close", 3 * t_quiet, MEM_DESELECT, "flash deselected")
+        self.after("set-up", 5 * t_quiet, RAM_DESELECT, "RAM deselected between two set-up commands")
         self.after("rate", 2 * t_sck, MEM_PERIOD, "SCK period, against the fastest the RAM takes", 1.0)
 
 

@@ -26,8 +26,12 @@
  * Flash stays selected after a read, and the next word is read ahead. If the
  * next request has seq set, that is the word it wants.
  *
- * Commands (sent on SD0 only, the rest on four pins): EB read, 38 write. The
- * flash needs its non-volatile QE bit set to answer EB.
+ * Commands: EB read, 38 write. The flash is kept in its continuous read mode,
+ * where a read starts with the address, and the RAM in its QPI mode, where
+ * commands take four pins. Neither mode ends when only this chip is reset, so
+ * the set-up after reset first leaves both: F5 and 35 to the RAM, FF and EB to
+ * the flash. The read that EB starts is the word at address 0, ahead of the
+ * CPU. The flash needs its non-volatile QE bit set to answer EB.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -87,13 +91,13 @@ module spi_mem #(
 
   // ----------------------------------------------------------- Transfers
   typedef enum logic [2:0] {
-    BOOT,   // after reset: start the CPU
+    BOOT,   // set-up after reset: start the next command
     IDLE,   // paused; a tick here means that a request has come
-    CMD,    // command, 8 bits on SD0
-    HEAD,   // address, and for a read the mode bits
+    CMD,    // command to the RAM
+    HEAD,   // address, and mode bits for the flash; or a set-up command
     WAIT,   // the memory looks up the data
     DATA,   // up to 8 nibbles
-    CLOSE,  // the flash must see its select high for 10 ns
+    CLOSE,  // the memory must see its select high for a while
     HOLD    // the CPU copies rdata before the next word shifts in
   } state_t;
 
@@ -102,6 +106,8 @@ module spi_mem #(
   logic [31:0] sr, sr_next;
   logic demand, demand_next;  // the CPU is waiting for this word
   logic have, have_next;      // sr holds the word read ahead
+  logic [1:0] step, step_next;  // of the set-up; 0 again when it is over
+  logic pair, pair_next;      // set-up: the address follows this command
   logic sck_next, quiet_next, served_next, done_next;
   logic cs_flash_n_next, cs_ram_n_next, sd_oe_next;
 
@@ -114,13 +120,22 @@ module spi_mem #(
   wire [7:0] second = lane[1] ? wdata[31:24] : wdata[15:8];
 
   wire [7:0] cmd = we ? 8'h38 : 8'hEB;
-  assign sd_o  = (state == CMD) ? {3'b111, cmd[cnt]} : sr[31:28];
+  assign sd_o  = (state != CMD) ? sr[31:28] : cnt[0] ? cmd[7:4] : cmd[3:0];
   assign rdata = {sr[7:0], sr[15:8], sr[23:16], sr[31:24]};
 
   // What the shift register can take in
-  wire [31:0] header  = {addr[23:2], we ? lane : 2'b00, 8'hFF};  // FF: no continuous read
+  wire [31:0] header  = {addr[23:2], we ? lane : 2'b00, 8'hA0};  // A0: continuous read
   wire [31:0] payload = {first, second, wdata[23:16], wdata[31:24]};
   wire [31:0] shifted = {sr[27:0], sd_i};
+  // The set-up. Bits on SD0 are sent as nibbles E and F.
+  logic [31:0] setup;
+  always_comb
+    case (step)
+      2'd0: setup = 32'hF5FFFFFF;     // F5 on four pins; two loose ones in SPI mode
+      2'd1: setup = 32'hEEFFEFEF;     // 35 on SD0
+      2'd2: setup = 32'hFFFFFFFF;     // FF on SD0, or an address and mode FF
+      default: setup = 32'hFFFEFEFF;  // EB on SD0
+    endcase
 
   wire to_ram = addr[24];
   wire last = cnt == 3'd0;
@@ -133,6 +148,8 @@ module spi_mem #(
     sr_next         = sr;
     demand_next     = demand;
     have_next       = have;
+    step_next       = step;
+    pair_next       = pair;
     done_next       = done;
     cs_flash_n_next = cs_flash_n;
     cs_ram_n_next   = cs_ram_n;
@@ -140,13 +157,22 @@ module spi_mem #(
     // Exactly one of these toggles in every tick
     sck_next        = sck ^ moving;
     quiet_next      = quiet ^ ~moving;
-    // The CPU cannot ask again in these two states
-    served_next     = (state == CMD || state == HOLD) ? req : served;
+    // The CPU cannot ask again while it waits for a word, or copies it
+    served_next     = ((state == HEAD & demand) | state == HOLD) ? req : served;
 
     case (state)
       BOOT: begin
-        done_next  = ~done;
-        state_next = IDLE;
+        cs_flash_n_next = ~step[1];
+        cs_ram_n_next   = step[1];
+        sd_oe_next      = 1'b1;
+        sr_next         = setup;
+        cnt_next        = (step == 2'd0) ? 3'd1 : 3'd7;
+        step_next       = step + 2'd1;
+        if (step == 2'd3) begin
+          pair_next = 1'b1;
+          done_next = ~done;  // the CPU starts, and asks for this very word
+        end
+        state_next = HEAD;
       end
 
       IDLE: begin
@@ -155,18 +181,21 @@ module spi_mem #(
           done_next  = ~done;
           cnt_next   = 3'd1;
           state_next = HOLD;
-        end else if (!cs_flash_n) begin
-          cs_flash_n_next = 1'b1;
-          cnt_next        = 3'd1;
-          state_next      = CLOSE;
         end else begin
-          cs_flash_n_next = to_ram;
-          cs_ram_n_next   = ~to_ram;
-          sd_oe_next      = 1'b1;
-          sr_next         = header;
-          demand_next     = 1'b1;
-          cnt_next        = 3'd7;
-          state_next      = CMD;
+          demand_next = 1'b1;
+          if (!cs_flash_n) begin
+            cs_flash_n_next = 1'b1;
+            cnt_next        = 3'd1;
+            state_next      = CLOSE;
+          end else begin
+            cs_flash_n_next = to_ram;
+            cs_ram_n_next   = ~to_ram;
+            sd_oe_next      = 1'b1;
+            sr_next         = header;
+            cnt_next        = to_ram ? 3'd1 : 3'd7;
+            state_next      = HEAD;
+            if (to_ram) state_next = CMD;
+          end
         end
       end
 
@@ -174,7 +203,7 @@ module spi_mem #(
       if (fall) begin
         cnt_next = cnt - 3'd1;
         if (last) begin
-          cnt_next   = we ? 3'd5 : 3'd7;  // a read has two more nibbles, FF
+          cnt_next   = 3'd5;
           state_next = HEAD;
         end
       end
@@ -184,15 +213,25 @@ module spi_mem #(
         cnt_next = cnt - 3'd1;
         sr_next  = shifted;
         if (last) begin
-          sd_oe_next = we;
-          if (we) begin
+          sd_oe_next = 1'b0;
+          cnt_next   = 3'd3;
+          state_next = WAIT;
+          if (pair) begin
+            pair_next  = 1'b0;
+            sd_oe_next = 1'b1;
+            sr_next    = header;
+            cnt_next   = 3'd7;
+            state_next = HEAD;
+          end else if (step != 2'd0) begin
+            cs_flash_n_next = 1'b1;
+            cs_ram_n_next   = 1'b1;
+            state_next      = CLOSE;
+          end else if (we) begin
+            sd_oe_next = 1'b1;
             sr_next    = payload;
             cnt_next   = wlen;
             state_next = DATA;
-          end else begin
-            cnt_next   = 3'd3;
-            state_next = WAIT;
-          end
+          end else if (to_ram) cnt_next = 3'd5;
         end
       end
 
@@ -223,7 +262,10 @@ module spi_mem #(
 
       CLOSE: begin
         cnt_next = cnt - 3'd1;
-        if (last) state_next = IDLE;
+        if (last) begin
+          state_next = IDLE;
+          if (!demand) state_next = BOOT;
+        end
       end
 
       HOLD: begin
@@ -245,6 +287,8 @@ module spi_mem #(
       sr         <= 32'd0;
       demand     <= 1'b0;
       have       <= 1'b0;
+      step       <= 2'd0;
+      pair       <= 1'b0;
       served     <= 1'b1;  // req is 1 after reset: the first edge on done
       done       <= 1'b0;  // answers it, without a transfer
       sck        <= 1'b0;
@@ -259,6 +303,8 @@ module spi_mem #(
       sr         <= sr_next;
       demand     <= demand_next;
       have       <= have_next;
+      step       <= step_next;
+      pair       <= pair_next;
       served     <= served_next;
       done       <= done_next;
       sck        <= sck_next;
