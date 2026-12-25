@@ -6,10 +6,15 @@
 #include <stdio.h>
 static void out(uint8_t v) { printf("%02x\n", v); }
 static uint8_t in(void) { return 0x5a; }
+static uint32_t timer(void) { static uint32_t t; return t++; }
+static uint32_t rams[2][64];
+#define RAM(i) ((volatile uint32_t *)rams[i])
 #else
 #define GPIO (*(volatile uint32_t *)0x02000000)
 static void out(uint8_t v) { GPIO = v; }
 static uint8_t in(void) { return GPIO; }
+static uint32_t timer(void) { return (&GPIO)[1]; }   // 24 bits
+#define RAM(i) ((volatile uint32_t *)(0x01008000 + ((i) << 23)))
 #endif
 
 static uint32_t h = 0x811c9dc5;
@@ -61,5 +66,19 @@ int main(void) {
   if (sa == sb) mix(5); if (sa != sb) mix(6);
   mix(in());
   show(4);
+
+  // Both RAMs, at the same places: they must not see each other's writes
+  for (int i = 0; i < 4; i++) { RAM(0)[i] = a + (uint32_t)i; RAM(1)[i] = c - (uint32_t)i; }
+  ((volatile uint8_t *)RAM(1))[5] = 0x77;
+  ((volatile uint16_t *)RAM(0))[5] = 0x8899;
+  for (int i = 0; i < 4; i++) { mix(RAM(0)[i]); mix(RAM(1)[i]); }
+  // The timer counts up, and a write to it changes neither it nor the pins
+  uint32_t t0 = timer(), t1, d;
+#ifndef HOST
+  (&GPIO)[1] = 0;
+#endif
+  do { t1 = timer(); d = (t1 - t0) & 0xffffff; } while (d < 3);
+  mix(d < 1000);
+  show(5);
   return 0;
 }

@@ -102,6 +102,33 @@ module cc_phase (input wire clk, input wire rst_n, input wire en, output wire q)
 `endif
 endmodule
 
+// Plain flip-flop
+module cc_ff (input wire clk, input wire rst_n, input wire d, output wire q);
+`ifdef SIM_DELAYS
+  reg r;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) r <= 1'b0;
+    else r <= d;
+  assign #0.17 q = r;
+`else
+  (* keep *) sg13cmos5l_dfrbpq_1 u_ff (.CLK(clk), .RESET_B(rst_n), .D(d), .Q(q));
+`endif
+endmodule
+
+// Divides clk by two
+module cc_div (input wire clk, input wire rst_n, output wire q, output wire qn);
+`ifdef SIM_DELAYS
+  reg r;
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) r <= 1'b0;
+    else r <= ~r;
+  assign #0.17 q = r;
+  assign #0.20 qn = ~r;
+`else
+  (* keep *) sg13cmos5l_dfrbp_1 u_ff (.CLK(clk), .RESET_B(rst_n), .D(qn), .Q(q), .Q_N(qn));
+`endif
+endmodule
+
 module rf_gate (input wire clk, input wire en, output wire g);
 `ifdef SIM_DELAYS
   assign #0.10 g = clk & en;

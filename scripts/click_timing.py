@@ -30,6 +30,10 @@ The SPI interface has a pausible clock that waits for its own SCK edge to come
 back through the pin. The checks take the shortest pin delay there can be, that
 of the unloaded pads alone; anything more only adds margin.
 
+The timer counts cycles of the clk pin. Its checks give the shortest cycle that
+still leaves the count settled before the CPU is told, and unchanged until the
+CPU has copied it.
+
 The exit status is 0 if all targets are met.
 """
 import argparse
@@ -50,6 +54,7 @@ PORT_SLEW = 0.5  # ns, at the input pins of the chip
 PIN = 1.2
 # Limits of the memories (W25Q128JV and APS6404L, the stricter one), in ns
 MEM_VALID, MEM_SETUP, MEM_HOLD, MEM_PERIOD, MEM_DESELECT, RAM_DESELECT = 6.0, 3.0, 3.0, 9.17, 10.0, 18.0
+CLK_PERIOD = 15.0  # ns: the fastest clock that Tiny Tapeout supplies
 
 
 # ------------------------------------------------------------- Cell library
@@ -410,7 +415,7 @@ class Checker:
         self.lines.append(s)
 
     def inst(self, tail):
-        hits = [i for i in self.d.kind if i.endswith("." + tail)]
+        hits = [i for i in self.d.kind if ("." + i).endswith("." + tail)]
         if len(hits) != 1:
             raise SystemExit(f"{tail}: expected one cell, found {hits}")
         return hits[0]
@@ -577,6 +582,8 @@ class Checker:
         self.after("pulse", w, lim, f"narrowest, {name}: {i}")
         if any(".u_spi_root." in i for i in d.kind):
             self.spi(walk, clocks, width, ff_pins, clk, dem, slow, lap, first_period)
+        if any("u_timer." in i for i in d.kind):
+            self.timer(walk, clk, lap)
         return self.ok
 
     def source(self, pin):
@@ -603,7 +610,7 @@ class Checker:
         assert {sck, quiet, busy, done} <= ffs
         driver = {n: f"{i}/{p}" for i, (c, pins) in d.inst.items() for p, n in pins.items() if p in d.lib.cells[c]["out"]}
         sck_pin = driver["uio_out[3]"]
-        outputs = {driver[f"uio_out[{i}]"] for i in (0, 1, 2, 4, 5, 6)} | {driver[f"uio_oe[{i}]"] for i in (1, 2, 4, 5)}
+        outputs = {driver[f"uio_out[{i}]"] for i in (0, 1, 2, 4, 5, 6, 7)} | {driver[f"uio_oe[{i}]"] for i in (1, 2, 4, 5)}
 
         # An edge starts the next tick when it reaches the end of the delay line
         line_only = [(f"{cell[c]}/B", f"{cell[c]}/Y") for c in ("ready", "early")] + [(f"{cell['tick']}/{p}", f"{cell['tick']}/X") for p in "BC"]
@@ -670,6 +677,32 @@ class Checker:
         self.after("close", 3 * t_quiet, MEM_DESELECT, "flash deselected")
         self.after("set-up", 5 * t_quiet, RAM_DESELECT, "RAM deselected between two set-up commands")
         self.after("rate", 2 * t_sck, MEM_PERIOD, "SCK period, against the fastest the RAM takes", 1.0)
+
+
+    def timer(self, walk, clk, lap):
+        """Time 0 is the edge of clk that makes the count change. The CPU is told
+        four cycles later, and the count changes again after four more."""
+        d, both = self.d, (RISE, FALL)
+        div = {int(m[1]): i for i in d.kind if (m := re.search(r"u_timer\.g_div\[(\d+)\]\.", i))}
+        r, ack, seen = self.inst("u_ctrl.u_r.u_ff"), self.inst("u_timer.u_ack.u_ff"), self.inst("u_timer.u_seen.u_ff")
+        stop = {(f"{i}/D", e) for i in self.ff | self.latch for e in both} | {(f"{i}/CLK", RISE) for i in (ack, seen)}
+        clk_in = ("clk/PORT", RISE)
+        # Along the counter, every flip-flop is the clock of the next
+        chain = {k: Walk(d, {clk_in: 0.0}, k, stop) for k in both}
+        need, at = max((chain[LATE].t[(f"{pin[:-4]}/D", e)] + self.limit(pin[:-4], "setup_rising", "D", e, RISE, "CLK") - t, pin[:-4])
+                       for (pin, _), t in clk[EARLY].items() for e in both
+                       if (f"{pin[:-4]}/D", e) in chain[LATE].t and ".u_ctrl." not in pin)
+        told = {k: chain[k].t[(f"{ack}/CLK", RISE)] + walk({(f"{ack}/CLK", RISE): 0.0}, k).t[(f"{r}/CLK", RISE)] for k in both}
+        self.after("count", 4 * CLK_PERIOD + told[EARLY] + lap(0, EARLY), need, f"CPU reads the timer, against the count settling: {at}")
+        change = min(chain[EARLY].t[(f"{pin[:-4]}/D", e)] - t - self.limit(pin[:-4], "hold_rising", "D", e, RISE, "CLK")
+                     for (pin, _), t in clk[LATE].items() for e in both
+                     if (f"{pin[:-4]}/D", e) in chain[EARLY].t and ".u_ctrl." not in pin)
+        read = told[LATE] + lap(3, LATE)
+        self.after("recount", 4 * CLK_PERIOD + change, read, "next change of the count, against the CPU at dly=3")
+        self.say(f"  timer: clk up to {1000 * 4 / max(self.margin * (read - change), self.margin * need - told[EARLY] - lap(0, EARLY), 1):.0f} MHz")
+        # A synchroniser that is undecided has two cycles to make up its mind
+        self.after("decide", 2 * CLK_PERIOD + chain[EARLY].t[(f"{ack}/CLK", RISE)] - chain[LATE].t[(f"{seen}/CLK", RISE)],
+                   10.0, "time for the synchroniser")
 
 
 # ------------------------------------------------------------- SDF

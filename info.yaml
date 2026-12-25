@@ -3,9 +3,9 @@ project:
   title:        "Self-timed SERV"      # Project title
   author:       "Otto Westy Rasmussen"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Bit-serial RISC-V CPU (RV32E) built from asynchronous click stages, without a clock"      # One line description of what your project does
+  description:  "RISC-V CPU (RV32E), four bits at a time, built from asynchronous click stages, without a clock"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     8000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
   tiles: "1x2"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
@@ -21,6 +21,7 @@ project:
     - "click_serv.v"
     - "click_ctrl.v"
     - "click_rf.v"
+    - "click_timer.v"
     - "click_cells.v"
     - "spi_mem.sv"
 
@@ -55,7 +56,7 @@ pinout:
   uio[4]: "SD2"
   uio[5]: "SD3"
   uio[6]: "RAM A CS"
-  uio[7]: "RAM B CS (unused)"
+  uio[7]: "RAM B CS"
 
 # Do not change!
 yaml_version: 6

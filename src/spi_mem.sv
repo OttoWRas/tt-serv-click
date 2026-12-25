@@ -1,6 +1,6 @@
 /*
- * 32-bit memory port on 4-bit SPI, for the Tiny Tapeout QSPI Pmod (flash and
- * PSRAM), with a pausible clock of its own.
+ * 32-bit memory port on 4-bit SPI, for the Tiny Tapeout QSPI Pmod (flash and two
+ * PSRAMs), with a pausible clock of its own.
  *
  *   req != served, or busy ---+
  *                             AND --> tick --> registers --> SCK pin
@@ -30,8 +30,8 @@
  * where a read starts with the address, and the RAM in its QPI mode, where
  * commands take four pins. Neither mode ends when only this chip is reset, so
  * the set-up after reset first leaves both: F5 and 35 to the RAM, FF and EB to
- * the flash. The read that EB starts is the word at address 0, ahead of the
- * CPU. The flash needs its non-volatile QE bit set to answer EB.
+ * the flash. Both RAMs are selected for theirs. The read that EB starts is the
+ * word at address 0, ahead of the CPU. The flash needs its non-volatile QE bit set to answer EB.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -44,7 +44,7 @@ module spi_mem #(
     input  wire         rst_n,
     input  wire         req,
     output logic        done,
-    input  wire  [24:0] addr,       // bit 24: 0 flash, 1 RAM
+    input  wire  [24:0] addr,       // bit 24: 0 flash, 1 RAM; bit 23: which RAM
     input  wire         seq,        // the word after the previous request
     input  wire         we,
     input  wire  [ 3:0] sel,
@@ -54,7 +54,7 @@ module spi_mem #(
     output logic        sck,
     input  wire         sck_back,   // the SCK pin
     output logic        cs_flash_n,
-    output logic        cs_ram_n,
+    output logic [ 1:0] cs_ram_n,
     output wire  [3:0]  sd_o,
     output logic        sd_oe,
     input  wire  [3:0]  sd_i
@@ -109,7 +109,8 @@ module spi_mem #(
   logic [1:0] step, step_next;  // of the set-up; 0 again when it is over
   logic pair, pair_next;      // set-up: the address follows this command
   logic sck_next, quiet_next, served_next, done_next;
-  logic cs_flash_n_next, cs_ram_n_next, sd_oe_next;
+  logic cs_flash_n_next, sd_oe_next;
+  logic [1:0] cs_ram_n_next;
 
   wire _unused = &{addr[1:0], 1'b0};  // sel says which bytes
 
@@ -163,7 +164,7 @@ module spi_mem #(
     case (state)
       BOOT: begin
         cs_flash_n_next = ~step[1];
-        cs_ram_n_next   = step[1];
+        cs_ram_n_next   = {2{step[1]}};
         sd_oe_next      = 1'b1;
         sr_next         = setup;
         cnt_next        = (step == 2'd0) ? 3'd1 : 3'd7;
@@ -189,7 +190,7 @@ module spi_mem #(
             state_next      = CLOSE;
           end else begin
             cs_flash_n_next = to_ram;
-            cs_ram_n_next   = ~to_ram;
+            cs_ram_n_next   = ~({addr[23], ~addr[23]} & {2{to_ram}});
             sd_oe_next      = 1'b1;
             sr_next         = header;
             cnt_next        = to_ram ? 3'd1 : 3'd7;
@@ -224,7 +225,7 @@ module spi_mem #(
             state_next = HEAD;
           end else if (step != 2'd0) begin
             cs_flash_n_next = 1'b1;
-            cs_ram_n_next   = 1'b1;
+            cs_ram_n_next   = 2'b11;
             state_next      = CLOSE;
           end else if (we) begin
             sd_oe_next = 1'b1;
@@ -250,7 +251,7 @@ module spi_mem #(
         sr_next  = shifted;
         if (last) begin
           sd_oe_next    = 1'b0;
-          cs_ram_n_next = 1'b1;
+          cs_ram_n_next = 2'b11;
           have_next     = ~demand;
           if (demand) done_next = ~done;
           if (demand & ~cs_flash_n) begin  // read on
@@ -294,7 +295,7 @@ module spi_mem #(
       sck        <= 1'b0;
       quiet      <= 1'b0;
       cs_flash_n <= 1'b1;
-      cs_ram_n   <= 1'b1;
+      cs_ram_n   <= 2'b11;
       sd_oe      <= 1'b0;
     end else begin
       state      <= state_next;

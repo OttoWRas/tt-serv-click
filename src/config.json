@@ -35,6 +35,12 @@
   "PNR_SDC_FILE": "dir::click.sdc",
   "SIGNOFF_SDC_FILE": "dir::click.sdc",
 
+  "//": "The default, DELAY 4, takes 10 % more area for a speed that the control ring does not use",
+  "SYNTH_STRATEGY": "AREA 1",
+
+  "//": "Fixed places for the control ring, from scripts/place_ring.py",
+  "MACRO_PLACEMENT_CFG": "dir::ring.cfg",
+
   "//": "Keep the resizer away from the gates of the asynchronous control",
   "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi)\\..*u_(root|full|empty|and|dly|mux|or)$",
 

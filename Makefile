@@ -1,4 +1,4 @@
-SRC  := src/project.v src/click_serv.v src/click_ctrl.v src/click_rf.v src/click_cells.v src/spi_mem.sv
+SRC  := src/project.v src/click_serv.v src/click_ctrl.v src/click_rf.v src/click_timer.v src/click_cells.v src/spi_mem.sv
 B    := build/tb_serv
 
 .PHONY: all lint sw build sim clean

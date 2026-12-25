@@ -1,15 +1,17 @@
 # Clockless SERV for Tiny Tapeout (IHP SG13CMOS5L)
 
-A bit-serial RISC-V CPU (RV32E) built from asynchronous click stages. The
-decoder and datapath equations come from [SERV](https://github.com/olofk/serv)
+A RISC-V CPU (RV32E) that works on four bits at a time, built from asynchronous
+click stages. The decoder and much of the datapath come from [SERV](https://github.com/olofk/serv)
 by Olof Kindgren (ISC licence); the sequencing is new, and has no clock. The
 memory interface makes its own, which pauses when there is nothing to do.
 
 - `src/click_ctrl.v`: the control ring: join, matched delay, write pulse, demux
-- `src/click_serv.v`: the CPU, as seven click blocks
+- `src/click_serv.v`: the CPU, as six click blocks
 - `src/click_rf.v`: 15 registers of 32 latches
+- `src/click_timer.v`: a timer on the `clk` pin, the only thing that uses it
 - `src/click_cells.v`: hand-placed cells, the only PDK-specific file
 - `src/spi_mem.sv`: memory on 4-bit SPI flash and PSRAM, with a pausible clock
+- `src/ring.cfg`: fixed places for the control ring, from `scripts/place_ring.py`
 - `src/project.v`: Tiny Tapeout top level
 - `src/serv`: the original SERV, for reference; not part of the chip
 - `sw/`: self-test program

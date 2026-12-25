@@ -5,12 +5,14 @@
 `timescale 1ns / 1ps
 module tb_serv;
   logic [7:0] ui, uio_in, uo, uio_out, uio_oe;
-  logic rst_n = 1;
+  logic rst_n = 1, clk = 0;
   int dly = 3, errors = 0, seen = 0, steps = 0, again = 0;
   logic [7:0] expected[64];
 
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
-                        .uio_oe(uio_oe), .ena(1'b1), .clk(1'b0), .rst_n(rst_n));
+                        .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
+
+  always #10 clk = ~clk;  // only for the timer
 
   qspi_pmod #(.Init("build/sw/test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
 
@@ -18,7 +20,7 @@ module tb_serv;
   always @(posedge dut.u_cpu.ck[0]) steps++;
 `endif
 
-  always @(uo) if (rst_n && seen < 36) begin
+  always @(uo) if (rst_n && seen < 45) begin
     if (uo !== expected[seen]) begin
       errors++; $display("output %0d: %h, expected %h", seen, uo, expected[seen]);
       if (errors > 3) $fatal(1, "FAIL dly=%0d", dly);
@@ -43,7 +45,7 @@ module tb_serv;
       pmod.relax = 0;
       #50 ui = 8'h5a;
     end
-    wait (seen == 36);
+    wait (seen == 45);
     #1000;
     if (errors != 0) $fatal(1, "FAIL");
     $display("PASS dly=%0d  %0.0f us, %0d steps", dly, $realtime / 1000, steps);

@@ -95,7 +95,7 @@ module spi_model #(parameter int Bytes = 65536, parameter Init = "", parameter b
   always @(posedge (q_oe & host_oe)) #1 if (q_oe & host_oe) fail("both sides drive the data pins");
 endmodule
 
-// The Pmod: flash and one RAM on the chip's uio pins, seen through pins that
+// The Pmod: flash and two RAMs on the chip's uio pins, seen through pins that
 // take time. plusargs, in ns: +out +in  each way through a pin (default 4)
 //                             +skew     more for the data coming in (1)
 //                             +ring     SCK rings: a false edge, 0.6 ns long,
@@ -117,16 +117,18 @@ module qspi_pmod #(parameter Init = "")
   always @(uio_out) o <= #(t_out) uio_out;
   always @(uio_oe) e <= #(t_out) uio_oe;
   wire [3:0] d = {o[5:4], o[2:1]};
-  wire [3:0] qf, qr;
-  wire f_oe, r_oe;
+  wire [3:0] qf, qa, qb;
+  wire f_oe, a_oe, b_oe;
   wire host_oe = e[1];
   wire sck = o[3] & e[3];
   // Undriven select pins are pulled high on the board
   spi_model #(.Init(Init)) flash (.cs_n(o[0] | ~e[0]), .sck(sck), .d(d), .host_oe(host_oe), .relax(relax), .q(qf), .q_oe(f_oe));
-  spi_model #(.Ram(1), .Valid(5.5), .Deselect(18), .Period(9.17)) ram (
-      .cs_n(o[6] | ~e[6]), .sck(sck), .d(d), .host_oe(host_oe), .relax(relax), .q(qr), .q_oe(r_oe));
+  spi_model #(.Ram(1), .Valid(5.5), .Deselect(18), .Period(9.17)) ram_a (
+      .cs_n(o[6] | ~e[6]), .sck(sck), .d(d), .host_oe(host_oe), .relax(relax), .q(qa), .q_oe(a_oe));
+  spi_model #(.Ram(1), .Valid(5.5), .Deselect(18), .Period(9.17)) ram_b (
+      .cs_n(o[7] | ~e[7]), .sck(sck), .d(d), .host_oe(host_oe), .relax(relax), .q(qb), .q_oe(b_oe));
   // Nothing is known about pins that nobody drives
-  wire [3:0] pins = host_oe ? d : f_oe ? qf : r_oe ? qr : 4'bxxxx;
+  wire [3:0] pins = host_oe ? d : f_oe ? qf : a_oe ? qa : b_oe ? qb : 4'bxxxx;
   always @(pins) {i[5:4], i[2:1]} <= #(t_in + skew) pins;
   always @(sck) begin
     i[3] <= #(t_in) sck;
@@ -136,5 +138,6 @@ module qspi_pmod #(parameter Init = "")
     end
   end
   assign uio_in = i;
-  always @(posedge (f_oe & r_oe)) $fatal(1, "flash and RAM both drive");
+  wire clash = (f_oe & a_oe) | (f_oe & b_oe) | (a_oe & b_oe);
+  always @(posedge clash) $fatal(1, "two memories drive the data pins");
 endmodule

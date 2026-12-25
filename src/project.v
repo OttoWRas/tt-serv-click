@@ -1,9 +1,10 @@
 /*
- * A bit-serial RISC-V CPU (RV32E) without a clock, for Tiny Tapeout.
+ * A RISC-V CPU (RV32E) without a clock, for Tiny Tapeout. It works on four bits
+ * at a time.
  *
  * The CPU is a ring of click stages that waits, without any switching, while
  * memory is working. The SPI memory interface makes its own clock, and pauses
- * it when there is nothing to do. The clk pin is not used.
+ * it when there is nothing to do. Only the timer uses the clk pin.
  * SPDX-License-Identifier: Apache-2.0
  */
 `default_nettype none
@@ -25,7 +26,8 @@ module tt_um_serv_click (
   always @(*) if (!rst_n) dly_sel = ui_in[1:0];
   /* verilator lint_on LATCH */
 
-  wire req, ack, we, seq;
+  wire req, ack, we, seq, tim_req, tim_ack;
+  wire [23:0] count;
   wire [24:0] addr;
   wire [3:0] sel;
   wire [31:0] wdata, rdata;
@@ -33,18 +35,22 @@ module tt_um_serv_click (
   click_serv u_cpu (
       .rst_n(rst_n), .dly_sel(dly_sel),
       .mem_req(req), .mem_ack(ack), .mem_addr(addr), .mem_seq(seq), .mem_we(we), .mem_sel(sel),
-      .mem_wdata(wdata), .mem_rdata(rdata), .gpi(ui_in), .gpo(uo_out));
+      .mem_wdata(wdata), .mem_rdata(rdata),
+      .tim_req(tim_req), .tim_ack(tim_ack), .timer(count), .gpi(ui_in), .gpo(uo_out));
 
-  wire sck, cs_flash_n, cs_ram_n, sd_oe;
+  click_timer u_timer (.rst_n(rst_n), .clk(clk), .req(tim_req), .ack(tim_ack), .count(count));
+
+  wire sck, cs_flash_n, sd_oe;
+  wire [1:0] cs_ram_n;
   wire [3:0] sd;
   spi_mem u_spi (
       .rst_n(rst_n), .req(req), .done(ack), .addr(addr), .seq(seq), .we(we), .sel(sel),
       .wdata(wdata), .rdata(rdata), .sck(sck), .sck_back(uio_in[3]), .cs_flash_n(cs_flash_n), .cs_ram_n(cs_ram_n),
       .sd_o(sd), .sd_oe(sd_oe), .sd_i({uio_in[5:4], uio_in[2:1]}));
 
-  // Pinout of the QSPI Pmod. The second RAM is never selected.
-  assign uio_out = {1'b1, cs_ram_n, sd[3:2], sck, sd[1:0], cs_flash_n};
+  // Pinout of the QSPI Pmod
+  assign uio_out = {cs_ram_n, sd[3:2], sck, sd[1:0], cs_flash_n};
   assign uio_oe  = {8{rst_n}} & {2'b11, {2{sd_oe}}, 1'b1, {2{sd_oe}}, 1'b1};
 
-  wire _unused = &{ena, clk, uio_in[7:6], uio_in[0], 1'b0};
+  wire _unused = &{ena, uio_in[7:6], uio_in[0], 1'b0};
 endmodule

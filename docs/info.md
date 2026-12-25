@@ -1,26 +1,27 @@
 ## How it works
 
-A bit-serial RISC-V CPU (RV32E, no interrupts or CSRs), based on SERV, without a
-clock. One token runs round a ring of click stages, once for every bit:
+A RISC-V CPU (RV32E, no interrupts or CSRs) without a clock. It grew out of SERV,
+and works on four bits at a time. One token runs round a ring of click stages,
+once for every four bits:
 
 1. A *join* waits until every block that was given work has acknowledged it.
 2. A matched delay gives the logic time to settle.
 3. A pulse writes the register file latches, if there is a byte to write.
 4. A *demux* sends a request to the blocks with something to do in this step.
 
-Each of the seven blocks (sequencer, program counter, address, data, immediate,
-decoder, output) makes a local clock pulse from its request, so registers that
-do not change get no pulse at all.
+Each of the six blocks (sequencer, program counter, address, data, instruction,
+output) makes a local clock pulse from its request, so registers that do not
+change get no pulse at all.
 
 Memory is one more channel of the demux and the join. While it works, the CPU
 stands still with no switching.
 
-The SPI interface makes its own clock, so the `clk` pin is not used. SCK is read
-back from its pin, and the next edge waits until the last one has returned and
-passed a delay line. SPI is therefore as fast as the pins allow. The clock
-pauses when there is nothing to do, and starts again on a request. Data moves
-four bits at a time. The flash stays selected after a fetch and the next word is
-read ahead, so instructions that follow on need no new command and address.
+The SPI interface makes its own clock. SCK is read back from its pin, and the
+next edge waits until the last one has returned and passed a delay line. SPI is
+therefore as fast as the pins allow. The clock pauses when there is nothing to
+do, and starts again on a request. Data moves four bits at a time. The flash
+stays selected after a fetch and the next word is read ahead, so instructions
+that follow on need no new command and address.
 
 Both memories are kept in modes with short commands: the flash in continuous
 read mode, where a read starts with the address, and the RAM in QPI mode, where
@@ -32,7 +33,14 @@ finds them in.
 |---|---|
 | 0x0000000 | flash, 16 MB; execution starts at 0 |
 | 0x1000000 | RAM A, 8 MB |
+| 0x1800000 | RAM B, 8 MB |
 | 0x2000000 | write: output pins, read: input pins |
+| 0x2000004 | read: timer, 24 bits |
+
+The timer is the only thing that uses the `clk` pin. It counts every eighth cycle:
+microseconds with a clock of 8 MHz, and up to 66 MHz is allowed. After reset it
+starts at 0, and after 2^24 counts it starts over. Reading takes up to 12 cycles
+of `clk`. Without a clock a read of the timer never ends; everything else works.
 
 ## How to test
 
@@ -42,8 +50,8 @@ The memories need two things that the chip does not do itself:
 - **Flash, once:** set the non-volatile QE bit (commands 06, then 31 02). A
   W25Q128JV with order code IM leaves the factory without it, and then does not
   answer four-bit reads.
-- **RAM, after every power-up:** wait 150 µs and send the reset commands 66 and
-  99, as its datasheet asks, before `rst_n` is released.
+- **RAMs, after every power-up:** wait 150 µs and send the reset commands 66 and
+  99 to each, as its datasheet asks, before `rst_n` is released.
 
 After the chip has run, the memories stay in their fast modes until they lose
 power. To write a new program to the flash, hold `rst_n` low and first send it

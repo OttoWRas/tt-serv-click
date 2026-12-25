@@ -17,7 +17,7 @@ STAGE = 9  # outputs per stage
 async def run(dut, dly):
     dut.ena.value = 1
     dut.ui_in.value = dly
-    dut.clk.value = 0  # not used
+    dut.clk.value = 0  # only the timer uses it
     dut.rst_n.value = 1
     await Timer(5, "ns")
     dut.rst_n.value = 0  # without a clock, reset needs a real edge
