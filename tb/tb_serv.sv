@@ -1,5 +1,6 @@
 // Runs the self-test program on the whole chip (make sim).
 // plusargs: +dly=0..3  +vcd, and those of qspi_pmod in spi_model.sv
+//           +clk=T     clock period in ns, only for the timer; 0 is no clock
 //           +again=N   first reset the chip N times at random moments; the
 //                      memories are not reset and stay in the mode they are in
 `timescale 1ns / 1ps
@@ -12,7 +13,11 @@ module tb_serv;
   tt_um_serv_click dut (.ui_in(ui), .uo_out(uo), .uio_in(uio_in), .uio_out(uio_out),
                         .uio_oe(uio_oe), .ena(1'b1), .clk(clk), .rst_n(rst_n));
 
-  always #10 clk = ~clk;  // only for the timer
+  real period = 20;
+  initial begin
+    void'($value$plusargs("clk=%f", period));
+    if (period > 0) forever #(period / 2) clk = ~clk;
+  end
 
   qspi_pmod #(.Init("build/sw/test.hex")) pmod (.uio_out(uio_out), .uio_oe(uio_oe), .uio_in(uio_in));
 
@@ -20,7 +25,7 @@ module tb_serv;
   always @(posedge dut.u_cpu.ck[0]) steps++;
 `endif
 
-  always @(uo) if (rst_n && seen < 45) begin
+  always @(uo) if (rst_n && seen < 46) begin
     if (uo !== expected[seen]) begin
       errors++; $display("output %0d: %h, expected %h", seen, uo, expected[seen]);
       if (errors > 3) $fatal(1, "FAIL dly=%0d", dly);
@@ -32,6 +37,7 @@ module tb_serv;
     void'($value$plusargs("dly=%d", dly));
     if ($test$plusargs("vcd")) begin $dumpfile("build/tb_serv/tb_serv.vcd"); $dumpvars; end
     $readmemh("build/sw/expected.hex", expected);
+    if (period == 0) expected[45] = 8'he0;  // the timer stands still
     ui = {6'd0, 2'(dly)};
     #5 rst_n = 0;  // without a clock, reset needs a real edge
     #200 rst_n = 1;
@@ -45,7 +51,7 @@ module tb_serv;
       pmod.relax = 0;
       #50 ui = 8'h5a;
     end
-    wait (seen == 45);
+    wait (seen == 46);
     #1000;
     if (errors != 0) $fatal(1, "FAIL");
     $display("PASS dly=%0d  %0.0f us, %0d steps", dly, $realtime / 1000, steps);

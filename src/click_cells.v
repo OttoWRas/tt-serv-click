@@ -102,6 +102,24 @@ module cc_phase (input wire clk, input wire rst_n, input wire en, output wire q)
 `endif
 endmodule
 
+// Mutual exclusion: grants g1 or g2, never both, to whoever asks first. After
+// a near-tie the latch may hang halfway for a while. A NOR with its inputs tied
+// together only switches far below that level, so until then neither is granted.
+module cc_mutex (input wire r1, input wire r2, output wire g1, output wire g2);
+  wire n1, n2;
+`ifdef SIM_DELAYS
+  assign #0.04 n1 = ~(r1 & n2);
+  assign #0.05 n2 = ~(r2 & n1);
+  assign #0.12 g1 = ~n1;
+  assign #0.12 g2 = ~n2;
+`else
+  (* keep *) sg13cmos5l_nand2_1 u_nand1 (.A(r1), .B(n2), .Y(n1));
+  (* keep *) sg13cmos5l_nand2_1 u_nand2 (.A(r2), .B(n1), .Y(n2));
+  (* keep *) sg13cmos5l_nor3_1 u_nor1 (.A(n1), .B(n1), .C(n1), .Y(g1));
+  (* keep *) sg13cmos5l_nor3_1 u_nor2 (.A(n2), .B(n2), .C(n2), .Y(g2));
+`endif
+endmodule
+
 // Plain flip-flop
 module cc_ff (input wire clk, input wire rst_n, input wire d, output wire q);
 `ifdef SIM_DELAYS
@@ -115,7 +133,7 @@ module cc_ff (input wire clk, input wire rst_n, input wire d, output wire q);
 `endif
 endmodule
 
-// Divides clk by two
+// Toggles at every rising edge: divides clk by two
 module cc_div (input wire clk, input wire rst_n, output wire q, output wire qn);
 `ifdef SIM_DELAYS
   reg r;

@@ -26,7 +26,7 @@ module tt_um_serv_click (
   always @(*) if (!rst_n) dly_sel = ui_in[1:0];
   /* verilator lint_on LATCH */
 
-  wire req, ack, we, seq, tim_req, tim_ack;
+  wire req, ack, we, seq, tim_req, tim_gnt;
   wire [23:0] count;
   wire [24:0] addr;
   wire [3:0] sel;
@@ -36,9 +36,9 @@ module tt_um_serv_click (
       .rst_n(rst_n), .dly_sel(dly_sel),
       .mem_req(req), .mem_ack(ack), .mem_addr(addr), .mem_seq(seq), .mem_we(we), .mem_sel(sel),
       .mem_wdata(wdata), .mem_rdata(rdata),
-      .tim_req(tim_req), .tim_ack(tim_ack), .timer(count), .gpi(ui_in), .gpo(uo_out));
+      .tim_req(tim_req), .tim_gnt(tim_gnt), .timer(count), .gpi(ui_in), .gpo(uo_out));
 
-  click_timer u_timer (.rst_n(rst_n), .clk(clk), .req(tim_req), .ack(tim_ack), .count(count));
+  click_timer u_timer (.rst_n(rst_n), .clk(clk), .req(tim_req), .gnt(tim_gnt), .count(count));
 
   wire sck, cs_flash_n, sd_oe;
   wire [1:0] cs_ram_n;

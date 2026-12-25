@@ -12,7 +12,7 @@ import sys
 
 ROW, SITE, LEFT = 3.78, 0.48, 2.88     # um; the first row and site are at 3.78, 2.88
 ROWS, SITES = 80, 409                  # in a 1x2 tile
-WIDTH = dict(dly=9, full=8, empty=8, and3=7, and4=8, ff=27, mux=21, root=8)
+WIDTH = dict(dly=9, full=8, empty=8, and3=7, and4=8, orn=5, ff=27, mux=21, root=8)
 WIDEST = 103
 
 dly = lambda *n: [("dly", f"u_delay.g_dly[{i}].u.u_dly") for i in n]
@@ -39,7 +39,7 @@ PLAN = [
     [("ff", "u_r.u_ff"), ("and3", "u_join.u_and"), ("empty", "u_taken.u_empty"), ("dly", "u_ack0_dly.u_dly"),
      ("and4", "u_j0.u_and"), ("and3", "u_j1.u_and")],
     channel(0),
-    [("ff", "u_mem_req.u_ff"), ("full", "u_mem_empty.u_full"), ("empty", "u_tim_empty.u_empty"),
+    [("ff", "u_mem_req.u_ff"), ("full", "u_mem_empty.u_full"), ("orn", "u_tim_ok.u_orn"),
      ("ff", "u_tim_req.u_ff")],
     channel(1),
     channel(2),

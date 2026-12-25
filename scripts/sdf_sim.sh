@@ -3,7 +3,7 @@
 # delays, in three corners. The simulator does not check setup and hold; that is
 # what click_timing.py is for.
 # usage: sdf_sim.sh runs/wokwi/final path/to/sg13cmos5l_stdcell/verilog "0 1 2 3" [outputs] ["+out=1 +in=0.2"]
-# outputs: 9 (default) is the first stage, 45 the whole test, about a minute
+# outputs: 9 (default) is the first stage, 46 the whole test, about a minute
 # The last argument sets the pin delays, see qspi_pmod in tb/spi_model.sv.
 set -u
 F=$1; L=$2; O=build/sdf; mkdir -p $O; rm -f $O/*.log

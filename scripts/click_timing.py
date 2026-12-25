@@ -30,9 +30,12 @@ The SPI interface has a pausible clock that waits for its own SCK edge to come
 back through the pin. The checks take the shortest pin delay there can be, that
 of the unloaded pads alone; anything more only adds margin.
 
-The timer counts cycles of the clk pin. Its checks give the shortest cycle that
-still leaves the count settled before the CPU is told, and unchanged until the
-CPU has copied it.
+The timer counts cycles of the clk pin. A mutex decides who has the count, a tick
+that changes it or the CPU that reads it. The checks are that the count has
+settled when the CPU copies it right after a tick, that it stays until then, and
+that a tick which had to wait for the CPU is done before the next one. How long
+the mutex takes to decide a tie is not checked here: that only makes either side
+wait, and takes SPICE to see.
 
 The exit status is 0 if all targets are met.
 """
@@ -449,9 +452,11 @@ class Checker:
         go = {b: self.inst(f"u_ctrl.g_ch[{b}].u_go.u_full") for b in blocks}
         d0 = (f"{x['droot']}/X", RISE)
         control = {i for i in self.ff if ".u_ctrl." in i}
+        # The two gates of the timer's mutex drive each other
+        mutex = {(f"{i}/B", f"{i}/Y") for i in d.kind if re.search(r"u_timer\.u_mutex\.u_nand\d$", i)}
 
         def walk(start, late, stop=(), cut=()):
-            return Walk(d, start, late, regs | set(stop), cut)
+            return Walk(d, start, late, regs | set(stop), mutex | set(cut))
 
         def clocks(w):
             return {n: t for n, t in w.t.items() if n[0].endswith("/CLK") and n[1] == RISE}
@@ -556,7 +561,9 @@ class Checker:
         self.after("latch", reopen + min(fast.t[n] for n in enable | lat_d), close, "write pulse over, against new data")
 
         # Join: every other block looks busy before block 0 says it is done
-        busy = walk(dem[LATE], LATE, stop=[(f"{root[b]}/X", e) for b in blocks for e in both])
+        # The end of a grant does not make the timer look busy, see "let go"
+        busy = walk(dem[LATE], LATE, stop=[(f"{root[b]}/X", e) for b in blocks for e in both],
+                    cut=[(f"{i}/A_N", f"{i}/Y") for i in d.kind if i.endswith("u_ctrl.u_tim_ok.u_orn")])
         late, pin = max((busy.t[(f"{x['join']}/{p}", FALL)], p) for p in "BCD" if (f"{x['join']}/{p}", FALL) in busy.t)
         self.after("join", aq.t[(f"{x['join']}/A", RISE)], late, f"block 0 done, against the others busy: input {pin}")
 
@@ -583,7 +590,11 @@ class Checker:
         if any(".u_spi_root." in i for i in d.kind):
             self.spi(walk, clocks, width, ff_pins, clk, dem, slow, lap, first_period)
         if any("u_timer." in i for i in d.kind):
-            self.timer(walk, clk, lap)
+            # The longest step that does not wait for memory
+            end = {n: clk[LATE][n] for n in ack_q}
+            asks = (f"{self.inst('u_ctrl.u_tim_req.u_ff')}/CLK", RISE)
+            step = walk(end | {asks: dem[LATE][asks]}, LATE, cut=go_b).t[(f"{x['r']}/CLK", RISE)] + lap(3, LATE)
+            self.timer(width, ff_pins, clk, {k: {asks: dem[k][asks]} for k in both}, lap, first_period, step)
         return self.ok
 
     def source(self, pin):
@@ -678,31 +689,44 @@ class Checker:
         self.after("set-up", 5 * t_quiet, RAM_DESELECT, "RAM deselected between two set-up commands")
         self.after("rate", 2 * t_sck, MEM_PERIOD, "SCK period, against the fastest the RAM takes", 1.0)
 
-
-    def timer(self, walk, clk, lap):
-        """Time 0 is the edge of clk that makes the count change. The CPU is told
-        four cycles later, and the count changes again after four more."""
+    def timer(self, width, ff_pins, clk, asks, lap, period, step):
+        """The CPU asks for the count when the demux fires, copies it when the
+        demux fires next, and lets go one step later. Time 0 is a tick that the
+        mutex has let through, at the first flip-flop of the count."""
         d, both = self.d, (RISE, FALL)
-        div = {int(m[1]): i for i in d.kind if (m := re.search(r"u_timer\.g_div\[(\d+)\]\.", i))}
-        r, ack, seen = self.inst("u_ctrl.u_r.u_ff"), self.inst("u_timer.u_ack.u_ff"), self.inst("u_timer.u_seen.u_ff")
-        stop = {(f"{i}/D", e) for i in self.ff | self.latch for e in both} | {(f"{i}/CLK", RISE) for i in (ack, seen)}
-        clk_in = ("clk/PORT", RISE)
+        cell = {k: self.inst(v) for k, v in dict(
+            tick="u_timer.u_tick.u_full", cpu="u_timer.u_mutex.u_nand1", count="u_timer.u_mutex.u_nand2",
+            go="u_timer.u_mutex.u_nor2", ok="u_ctrl.u_tim_ok.u_orn", r="u_ctrl.u_r.u_ff").items()}
+        first = self.source(f"{cell['tick']}/B")
+        go = (f"{first}/CLK", RISE)
         # Along the counter, every flip-flop is the clock of the next
-        chain = {k: Walk(d, {clk_in: 0.0}, k, stop) for k in both}
-        need, at = max((chain[LATE].t[(f"{pin[:-4]}/D", e)] + self.limit(pin[:-4], "setup_rising", "D", e, RISE, "CLK") - t, pin[:-4])
-                       for (pin, _), t in clk[EARLY].items() for e in both
-                       if (f"{pin[:-4]}/D", e) in chain[LATE].t and ".u_ctrl." not in pin)
-        told = {k: chain[k].t[(f"{ack}/CLK", RISE)] + walk({(f"{ack}/CLK", RISE): 0.0}, k).t[(f"{r}/CLK", RISE)] for k in both}
-        self.after("count", 4 * CLK_PERIOD + told[EARLY] + lap(0, EARLY), need, f"CPU reads the timer, against the count settling: {at}")
-        change = min(chain[EARLY].t[(f"{pin[:-4]}/D", e)] - t - self.limit(pin[:-4], "hold_rising", "D", e, RISE, "CLK")
-                     for (pin, _), t in clk[LATE].items() for e in both
-                     if (f"{pin[:-4]}/D", e) in chain[EARLY].t and ".u_ctrl." not in pin)
-        read = told[LATE] + lap(3, LATE)
-        self.after("recount", 4 * CLK_PERIOD + change, read, "next change of the count, against the CPU at dly=3")
-        self.say(f"  timer: clk up to {1000 * 4 / max(self.margin * (read - change), self.margin * need - told[EARLY] - lap(0, EARLY), 1):.0f} MHz")
-        # A synchroniser that is undecided has two cycles to make up its mind
-        self.after("decide", 2 * CLK_PERIOD + chain[EARLY].t[(f"{ack}/CLK", RISE)] - chain[LATE].t[(f"{seen}/CLK", RISE)],
-                   10.0, "time for the synchroniser")
+        stop = self.regs - {(f"{i}/CLK", RISE) for i in self.ff if re.search(r"u_timer\.g_div\[", i)}
+        # The loop in the mutex is cut on the side that waits: in `tick` the CPU
+        # waits for a tick, in `free` a tick waits for the CPU
+        tick = {k: Walk(d, {go: 0.0}, k, stop, [(f"{cell['count']}/B", f"{cell['count']}/Y")]) for k in both}
+        free = {k: Walk(d, asks[k], k, self.regs, [(f"{cell['cpu']}/B", f"{cell['cpu']}/Y")]).t[go] for k in both}
+        copies = [((f"{pin[:-4]}/D", e), pin[:-4], (pin, c)) for pin, c in clk[LATE] for e in both
+                  if ".u_ctrl." not in pin and (f"{pin[:-4]}/D", e) in tick[LATE].t]
+
+        need, at = max((tick[LATE].t[n] + self.limit(i, "setup_rising", "D", n[1], RISE, "CLK") - clk[EARLY][c], n) for n, i, c in copies)
+        told = tick[EARLY].t[(f"{cell['r']}/CLK", RISE)]
+        for i in (0, 1):
+            self.after("count", told + lap(i, EARLY), need, f"dly={i}, CPU may read after a tick, against the count settling: {at[0]}", STEP_GOAL[i])
+        if self.paths:
+            self.say(tick[LATE].path(at))
+        early, late, at = min(((period + free[EARLY] + tick[EARLY].t[n], clk[LATE][c] + self.limit(i, "hold_rising", "D", n[1], RISE, "CLK"), n[0])
+                               for n, i, c in copies), key=lambda h: h[0] - h[1] * self.margin)
+        self.after("still", early, late, f"next tick let through, against the CPU copying the count: {at}")
+        w, lim, i = width(f"{cell['go']}/Y", first, cell["tick"], ff_pins)
+        self.after("pulse", w, lim, f"a tick, at the count: {i}")
+        # The join must see the request go first, or the timer looks busy for a moment
+        ends = {k: Walk(d, asks[k], k, self.regs, [(f"{cell[c]}/B", f"{cell[c]}/Y") for c in ("cpu", "count")]) for k in both}
+        self.after("let go", ends[EARLY].t[(f"{cell['ok']}/A_N", FALL)], ends[LATE].t[(f"{cell['ok']}/B", FALL)], "grant ends, against the request, at the join")
+        # A tick can come just after the CPU has asked, and then waits two steps.
+        # It is done when the mutex has seen it go and the clock of the count is low.
+        done = 2 * step + free[LATE] + tick[LATE].t[(f"{first}/CLK", FALL)]
+        self.after("late", 8 * CLK_PERIOD, done, "next tick, against one that waits for the CPU at dly=3")
+        self.say(f"  timer: clk up to {8000 / (self.margin * done):.0f} MHz")
 
 
 # ------------------------------------------------------------- SDF

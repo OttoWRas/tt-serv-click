@@ -39,8 +39,9 @@ finds them in.
 
 The timer is the only thing that uses the `clk` pin. It counts every eighth cycle:
 microseconds with a clock of 8 MHz, and up to 66 MHz is allowed. After reset it
-starts at 0, and after 2^24 counts it starts over. Reading takes up to 12 cycles
-of `clk`. Without a clock a read of the timer never ends; everything else works.
+starts at 0, and after 2^24 counts it starts over. A read takes no longer than a
+read of the input pins, give or take a few nanoseconds, whatever the clock does.
+Without a clock the timer stands still, and everything else works.
 
 ## How to test
 

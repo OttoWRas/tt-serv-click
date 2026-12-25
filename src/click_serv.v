@@ -37,7 +37,7 @@ module click_serv (
     output wire [31:0] mem_wdata,
     input  wire [31:0] mem_rdata,
     output wire        tim_req,
-    input  wire        tim_ack,
+    input  wire        tim_gnt,
     input  wire [23:0] timer,
     input  wire [ 7:0] gpi,
     output reg  [ 7:0] gpo
@@ -50,7 +50,7 @@ module click_serv (
   click_ctrl #(.N(6)) u_ctrl (
       .rst_n(rst_n), .dly_sel(dly_sel), .sel(sel), .blk_clk(ck),
       .mem_sel(to_mem), .mem_req(mem_req), .mem_ack(mem_ack),
-      .tim_sel(to_timer), .tim_req(tim_req), .tim_ack(tim_ack), .wr_pulse(wr_pulse));
+      .tim_sel(to_timer), .tim_req(tim_req), .tim_gnt(tim_gnt), .wr_pulse(wr_pulse));
 
   // ----------------------------------------------------------- Registers
   // REQ and LOAD fetch an instruction while second is 0, data while it is 1.
@@ -137,7 +137,7 @@ module click_serv (
     endcase
 
   assign to_mem = (state == REQ) & ~io;
-  assign to_timer = (state == REQ) & io & b1[2] & ~op[3];
+  assign to_timer = ((state == REQ) | load) & io & b1[2] & ~op[3];
   assign sel[SEQ] = 1'b1;
   assign sel[PC] = run & ~first;
   assign sel[B1] = b1_en;

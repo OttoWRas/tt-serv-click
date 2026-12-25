@@ -42,7 +42,7 @@
   "MACRO_PLACEMENT_CFG": "dir::ring.cfg",
 
   "//": "Keep the resizer away from the gates of the asynchronous control",
-  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi)\\..*u_(root|full|empty|and|dly|mux|or)$",
+  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi|timer)\\..*u_(root|full|empty|and|dly|mux|orn?|nand[12]|nor[12])$",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 

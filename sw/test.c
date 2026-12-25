@@ -73,12 +73,13 @@ int main(void) {
   ((volatile uint16_t *)RAM(0))[5] = 0x8899;
   for (int i = 0; i < 4; i++) { mix(RAM(0)[i]); mix(RAM(1)[i]); }
   // The timer counts up, and a write to it changes neither it nor the pins
-  uint32_t t0 = timer(), t1, d;
+  uint32_t t0 = timer(), d = 0;
 #ifndef HOST
   (&GPIO)[1] = 0;
 #endif
-  do { t1 = timer(); d = (t1 - t0) & 0xffffff; } while (d < 3);
+  for (int i = 0; i < 100 && d < 3; i++) d = (timer() - t0) & 0xffffff;
   mix(d < 1000);
   show(5);
+  out(0xe0 | (d >= 3));                 // e0: it stands still, there is no clock
   return 0;
 }
