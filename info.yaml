@@ -20,7 +20,7 @@ project:
     - "project.v"
     - "click_serv.v"
     - "click_ctrl.v"
-    - "click_rf.v"
+    - "click_ram.v"
     - "click_timer.v"
     - "click_cells.v"
     - "spi_mem.sv"

@@ -52,6 +52,7 @@ RISE, FALL = 0, 1
 EDGE = "^v"
 EARLY, LATE = 0, 1
 STEP_GOAL = [1.1, 1.5, 1.5, 1.5]  # for each delay setting
+RAM = "ram256x8_r90"  # the SRAM macro; its clock is one of block SEQ
 PORT_SLEW = 0.5  # ns, at the input pins of the chip
 # Both ways through a pad without load, fast corner of the IHP I/O library (ns)
 PIN = 1.2
@@ -104,18 +105,44 @@ def parse_group(tokens, pos):
 class Library:
     TOKEN = re.compile(r'(\w+)\s*(?:\(([^)]*)\)\s*(?:;|(?=\{))?|:\s*((?:"[^"]*"|[^;"])*);)\s*(\{)?|\}')
 
-    def __init__(self, path, used):
-        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S).replace("\\\n", " ")
+    def __init__(self, path, used, more=()):
         self.cells = {}
+        self.read(path, used)
+        for p in more:
+            self.read(p, used)
+        missing = used - set(self.cells)
+        if missing:
+            raise SystemExit(f"{path.name}: no cells {sorted(missing)}")
+
+    def read(self, path, used):
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S).replace("\\\n", " ")
+        # The files of the SRAM leave out semicolons after some attributes
+        text = re.sub(r'(\w+\s*:\s*"[^"\n]*")[ \t]*\n', r"\1;\n", text)
         for part in re.split(r"\n\s*cell\s*\(", text)[1:]:
             name = part[:part.index(")")].strip(' "')
             if name not in used:
                 continue
             tokens = [m for m in self.TOKEN.finditer(part, part.index("{") + 1)]
-            self.cells[name] = self.cell(parse_group(tokens, 0)[0])
-        missing = used - set(self.cells)
-        if missing:
-            raise SystemExit(f"{path.name}: no cells {sorted(missing)}")
+            group = parse_group(tokens, 0)[0]
+            self.cells[name] = self.ram(group) if name == RAM else self.cell(group)
+
+    @classmethod
+    def ram(cls, g):
+        """Buses become single pins, and the tables get the order of the standard cells"""
+        pins = [p for p in g["{pin"]]
+        for bus, b in g["{bus"]:
+            inner = {n: q for n, q in b.get("{pin", [])}
+            whole = inner.get(f"{bus}[7:0]", {})
+            for i in range(8):
+                one = inner.get(f"{bus}[{i}]", {})
+                pins.append((f"{bus}[{i}]", {"direction": b.get("direction") or whole["direction"],
+                                             "capacitance": one.get("capacitance") or b["capacitance"],
+                                             "{timing": b.get("{timing", []) + whole.get("{timing", [])}))
+        c = cls.cell({"{pin": pins})
+        c["limit"] = [(k, p, r, {w: (lambda a, b=0.0, f=f: f(b, a)) for w, f in tab.items()} if k != "min_pulse_width" else tab)
+                      for k, p, r, tab in c["limit"]]
+        c["arcs"] = [(*a[:5], lambda s, load, f=a[5]: f(load)) for a in c["arcs"]]
+        return c
 
     @staticmethod
     def cell(g):
@@ -155,10 +182,13 @@ def read_netlist(path):
     """instance -> (cell type, {pin: net})"""
     inst = {}
     text = path.read_text()
-    for m in re.finditer(r"^\s*(sg13\w+)\s+(\\\S+\s|\w+)\s*\((.*?)\);", text, re.M | re.S):
+    for m in re.finditer(r"^\s*(sg13\w+|" + RAM + r")\s+(\\\S+\s|\w+)\s*\((.*?)\);", text, re.M | re.S):
         if re.search(r"_(fill|decap|antenna)", m[1]):
             continue
         pins = {p: clean(n) for p, n in re.findall(r"\.(\w+)\s*\(\s*(\\\S+\s|[^)]*?)\s*\)", m[3])}
+        for p in [p for p, n in pins.items() if n.startswith("{")]:
+            bits = [clean(n) for n in pins.pop(p).strip("{}").split(",")]
+            pins.update({f"{p}[{i}]": n for i, n in enumerate(reversed(bits))})
         inst[clean(m[2])] = (m[1], pins)
     return inst
 
@@ -167,19 +197,22 @@ def read_spef(path):
     """net -> (wire capacitance, {node: capacitance}, [(node, node, kohm)])"""
     names, nets = {}, {}
     net = section = None
+    ohm = 1000
 
     def node(tok):
         base, _, tail = tok.partition(":")
-        return names.get(base, base) + (":" + tail if tail else "")
+        return names.get(base, clean(base)) + (":" + tail if tail else "")
 
     for line in path.read_text().splitlines():
         w = line.split()
         if not w:
             continue
-        if w[0] == "*NAME_MAP":
+        if w[0] == "*R_UNIT":
+            ohm = 1 if w[2] == "KOHM" else 1000
+        elif w[0] == "*NAME_MAP":
             section = "names"
         elif w[0] == "*D_NET":
-            net = nets[names[w[1]]] = (float(w[2]), defaultdict(float), [])
+            net = nets[node(w[1])] = (float(w[2]), defaultdict(float), [])
             section = None
         elif w[0] in ("*CONN", "*CAP", "*RES", "*END", "*PORTS"):
             section = w[0]
@@ -189,7 +222,7 @@ def read_spef(path):
             # The other end of a coupling capacitor counts as a quiet neighbour
             net[1][node(w[1])] += float(w[-1])
         elif section == "*RES":
-            net[2].append((node(w[1]), node(w[2]), float(w[3]) / 1000))  # kohm * pF = ns
+            net[2].append((node(w[1]), node(w[2]), float(w[3]) / ohm))  # kohm * pF = ns
     return nets
 
 
@@ -409,9 +442,17 @@ class Checker:
         self.d, self.margin, self.paths, self.ok = d, margin, paths, True
         self.ff = {i for i, c in d.kind.items() if "_dfrb" in c}
         self.latch = {i for i, c in d.kind.items() if "_dlhrq" in c and i.endswith("u_latch")}
-        self.gates = {i for i in d.kind if re.search(r"u_rf\..*u_gate$", i)}
+        self.gates = {i for i in d.kind if re.search(r"u_(rf|ram)\..*u_gate$", i)}
+        # Data pins and clock pin of everything that has a clock
+        self.data = {i: ("D",) for i in self.ff}
+        self.ck = {i: "CLK" for i in self.ff}
+        for i, c in d.kind.items():
+            if c == RAM:
+                self.ck[i] = "A_CLK"
+                self.data[i] = sorted({p for _, p, _, _ in d.lib.cells[c]["limit"] if p != "A_CLK" and "BIST" not in p})
         self.regs = {(f"{i}/{p}", e) for i in d.kind if re.search("_df|_dl[hl]", d.kind[i])
                      for p in ("D", "CLK", "GATE", "GATE_N") for e in (RISE, FALL)}
+        self.regs |= {(f"{i}/{p}", e) for i, c in d.kind.items() if c == RAM for p in (*self.data[i], "A_CLK") for e in (RISE, FALL)}
         self.lines = []
 
     def say(self, s):
@@ -459,7 +500,7 @@ class Checker:
             return Walk(d, start, late, regs | set(stop), mutex | set(cut))
 
         def clocks(w):
-            return {n: t for n, t in w.t.items() if n[0].endswith("/CLK") and n[1] == RISE}
+            return {n: t for n, t in w.t.items() if n[0].endswith(("/CLK", "/A_CLK")) and n[1] == RISE}
 
         # The demux fires; its requests fire the blocks. Clocks inside a block
         # are kept relative to the root of that block.
@@ -477,10 +518,11 @@ class Checker:
             """[(time needed between two firings, D node)]"""
             out = []
             for (pin, _), early in ff_clk.items():
-                i = pin[:-4]
-                for e in both:
-                    if (f"{i}/D", e) in slow.t:
-                        out.append((slow.t[(f"{i}/D", e)] + self.limit(i, "setup_rising", "D", e, RISE, "CLK") - early, (f"{i}/D", e)))
+                i = pin.rpartition("/")[0]
+                for p in self.data.get(i, ()):
+                    for e in both:
+                        if (f"{i}/{p}", e) in slow.t:
+                            out.append((slow.t[(f"{i}/{p}", e)] + self.limit(i, "setup_rising", p, e, RISE, self.ck[i]) - early, (f"{i}/{p}", e)))
             return max(out)
 
         need, need_at = setup({n: t for n, t in clk[EARLY].items() if n not in ack_q})
@@ -491,6 +533,12 @@ class Checker:
         wneed, wneed_at = max((slow.t[n], n) for n in enable | lat_d)
         self.say(f"  blocks fire {min(t_root[EARLY].values()):.2f}-{max(clk[LATE].values()):.2f} ns after the demux; "
                  f"needed: step {need:.2f}, block select {dneed:.2f}, register file input {wneed:.2f} ns")
+        for m in (i for i, c in d.kind.items() if c == RAM):
+            at = f"{m}/A_CLK"
+            sneed, sneed_at = setup({(at, RISE): clk[EARLY][(at, RISE)]})
+            dout = max(t for (pin, _), t in slow.t.items() if pin.startswith(f"{m}/A_DOUT"))
+            self.say(f"  SRAM: clock {clk[EARLY][(at, RISE)]:.2f}-{clk[LATE][(at, RISE)]:.2f}, output by {dout:.2f} ns; "
+                     f"its own inputs need a step of {sneed:.2f} ({sneed_at[0].rpartition('/')[2]})")
         if self.paths:
             self.say("      slowest path to a block:\n" + slow.path(need_at))
 
@@ -500,7 +548,6 @@ class Checker:
         r0 = aq.t[(f"{x['r']}/CLK", RISE)]
         taps = [f"{x['tap']}/A{i}" for i in range(4)]
         selects = [(f"{x['tap']}/S{i}", f"{x['tap']}/X") for i in (0, 1)]
-        wroots = [self.inst(f"u_ctrl.g_w[{i}].u_w_root.u_root") for i in range(4)]
         after_w = walk({(f"{x['w']}/CLK", RISE): 0.0}, EARLY, stop=[d0], cut=[(f"{x['wfull']}/{p}", f"{x['wfull']}/X") for p in "AB"])
         gate_a = [(f"{g}/A", RISE) for g in self.gates]
 
@@ -532,11 +579,15 @@ class Checker:
             fast = walk(start, EARLY)
             for (pin, e), t in fast.t.items():
                 i, _, p = pin.rpartition("/")
-                if p != "D" or i not in self.ff or i in control:
+                if p not in self.data.get(i, ()) or i in control:
                     continue
-                c = (f"{i}/CLK", RISE)
-                h = self.limit(i, "hold_rising", "D", e, RISE, "CLK")
-                if c in local[LATE][b]:
+                c = (f"{i}/{self.ck[i]}", RISE)
+                h = self.limit(i, "hold_rising", p, e, RISE, self.ck[i])
+                if d.kind[i] == RAM and c in clk[LATE]:
+                    kind, early, late = "hold-m", t_root[EARLY][b] + t, clk[LATE][c] + h
+                    if c in local[LATE][b]:
+                        early, late = t, local[LATE][b][c] + h
+                elif c in local[LATE][b]:
                     kind, early, late = "hold", t, local[LATE][b][c] + h
                 elif c in clk[LATE]:
                     kind, early, late = "hold-x", t_root[EARLY][b] + t, clk[LATE][c] + h
@@ -545,7 +596,9 @@ class Checker:
                 slack = early - late - (self.margin - 1) * abs(late)
                 if kind not in worst or slack < worst[kind][0]:
                     worst[kind] = (slack, early, late, (pin, e), fast)
-        for kind, text in (("hold", "inside a block"), ("hold-x", "between blocks")):
+        for kind, text in (("hold", "inside a block"), ("hold-x", "between blocks"), ("hold-m", "at the SRAM")):
+            if kind not in worst:
+                continue
             _, early, late, n, fast = worst[kind]
             self.after(kind, early, late, f"{text}: {n[0]}")
             if self.paths:
@@ -580,7 +633,7 @@ class Checker:
             return min(out, key=lambda o: o[0] - o[1] * self.margin)
 
         def ff_pins(w):
-            return [(n[0][:-4], "CLK") for n in w.t if n[0].endswith("/CLK") and n[1] == RISE]
+            return [tuple(n[0].rsplit("/", 1)) for n in w.t if n[0].endswith(("/CLK", "/A_CLK")) and n[1] == RISE]
 
         res = [width(f"{go[b]}/X", ack[b], go[b], ff_pins) + (f"block {b}",) for b in blocks]
         res.append(width(f"{x['dfull']}/X", x["d"], x["dfull"], ff_pins) + ("demux",))
@@ -615,7 +668,7 @@ class Checker:
             join="u_ctrl.u_mem_empty.u_full", req="u_ctrl.u_mem_req.u_ff", r="u_ctrl.u_r.u_ff").items()}
         tick = (f"{cell['root']}/X", RISE)
         ck = {k: clocks(walk({tick: 0.0}, k)) for k in both}
-        ffs = {pin[:-4] for pin, _ in ck[LATE]}
+        ffs = {pin[:-4] for pin, _ in ck[LATE]}  # no SRAM here
         sck, quiet = self.source(f"{cell['sent']}/A"), self.source(f"{cell['sent']}/B")
         busy, done = self.source(f"{cell['busy']}/A"), self.source(f"{cell['join']}/B")
         assert {sck, quiet, busy, done} <= ffs
@@ -781,9 +834,9 @@ def fill(d, text):
 
 
 def corner(job):
-    name, lib, final, args = job
+    name, lib, more, final, args = job
     inst = read_netlist(next(final.glob("nl/*.nl.v")))
-    d = Design(inst, read_spef(next(final.glob("spef/nom*/*.spef"))), Library(lib, {c for c, _ in inst.values()}))
+    d = Design(inst, read_spef(next(final.glob("spef/nom*/*.spef"))), Library(lib, {c for c, _ in inst.values()}, more))
     c = Checker(d, args.margin, args.paths)
     ok = c.run()
     lines = [f"\n{name}"] + c.lines
@@ -802,6 +855,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("final", type=Path)
     p.add_argument("lib", type=Path)
+    p.add_argument("--ram", type=Path, help="folder with the .lib files of the SRAM macro")
     p.add_argument("--margin", type=float, default=1.20)
     p.add_argument("--paths", action="store_true")
     p.add_argument("--compare", action="store_true")
@@ -813,7 +867,10 @@ def main():
         libs = list(args.lib.glob(f"*_{name.split('_', 1)[1]}.lib"))
         if len(libs) != 1:
             raise SystemExit(f"{name}: expected one library file, found {libs}")
-        jobs.append((name, libs[0], args.final, args))
+        # IHP characterised the SRAM at -55 instead of -40 degrees
+        corner_ram = name.split("_", 1)[1].replace("m40C", "m55C")
+        more = list(args.ram.glob(f"{RAM}_{corner_ram}.lib")) if args.ram else []
+        jobs.append((name, libs[0], more, args.final, args))
     if not jobs:
         raise SystemExit(f"no corners under {args.final}/sdf")
     with ProcessPoolExecutor() as pool:

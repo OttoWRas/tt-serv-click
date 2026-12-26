@@ -43,7 +43,7 @@ module click_ctrl #(
     input  wire         tim_sel,
     output wire         tim_req,  // 1 while the CPU wants the timer
     input  wire         tim_gnt,
-    output wire [  3:0] wr_pulse  // the same pulse four times, one per byte
+    output wire         wr_pulse
 );
   wire [N-1:0] req, ack, empty;
 
@@ -70,12 +70,8 @@ module click_ctrl #(
   wire w, w_click, w_dly;
   cc_full u_w_full (.req(r_dly), .ack(w), .x(w_click));
   genvar i;
-  generate
-    for (i = 0; i < 4; i = i + 1) begin : g_w
-      cc_clkroot u_w_root (.a(w_click), .x(wr_pulse[i]));
-    end
-  endgenerate
-  cc_phase u_w (.clk(wr_pulse[0]), .rst_n(rst_n), .en(1'b1), .q(w));
+  cc_clkroot u_w_root (.a(w_click), .x(wr_pulse));
+  cc_phase u_w (.clk(wr_pulse), .rst_n(rst_n), .en(1'b1), .q(w));
   cc_dly u_w_dly (.a(w), .x(w_dly));  // latches close before the blocks fire
 
   // D: demux

@@ -46,9 +46,41 @@
   "//": "Fixed places for the control ring, from scripts/place_ring.py",
   "MACRO_PLACEMENT_CFG": "dir::ring.cfg",
 
+  "//": "The SRAM, turned by 90 degrees, in a wrapper that brings its supplies out beside it on Metal3.",
+  "//": "scripts/wrap_ram.py makes the wrapper, pdn_cfg.tcl the power stripes that cross them.",
+  "//": "This needs scripts/harden_ram.sh: in the normal order of steps the cell rows are cut too late.",
+  "MACROS": {
+    "ram256x8_r90": {
+      "gds": ["dir::ram/ram256x8_r90.gds"],
+      "lef": ["dir::ram/ram256x8_r90.lef"],
+      "spice": ["dir::ram/ram256x8_r90.cdl"],
+      "vh": ["dir::ram/ram256x8_r90_bb.v"],
+      "nl": [],
+      "spef": {},
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::ram/ram256x8_r90_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::ram/ram256x8_r90_fast_1p32V_m55C.lib"],
+        "nom_slow_1p08V_125C": ["dir::ram/ram256x8_r90_slow_1p08V_125C.lib"]
+      },
+      "instances": {
+        "u_cpu.u_ram.u_ram.u_macro": { "location": [2.88, 3.78], "orientation": "N" }
+      }
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": ["u_cpu\\.u_ram\\.u_ram\\.u_macro VPWR VGND VPWR VGND"],
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "PDN_HORIZONTAL_HALO": 0,
+  "PDN_VERTICAL_HALO": 0,
+  "FP_MACRO_HORIZONTAL_HALO": 0.48,
+  "FP_MACRO_VERTICAL_HALO": 0.48,
+
+  "//": "Magic cannot check the cells of an SRAM. The DRC of Tiny Tapeout's precheck, with KLayout, does",
+  "RUN_MAGIC_DRC": 0,
+
   "//": "Keep the resizer away from the gates of the asynchronous control. Not u_spi.u_start:",
-  "//": "it is on the reset net, which needs buffers, and none can go in front of these cells",
-  "RSZ_DONT_TOUCH_RX": "u_(ctrl|spi|timer)\\..*u_(root|full|empty|and|dly|mux|or|nand[12]|nor[12])$|u_tim_ok\\.u_orn$",
+  "//": "it is on the reset net, which needs buffers, and none can go in front of these cells.",
+  "//": "Not u_spi.u_sent either: the resizer stops with an error if it cannot put a buffer there.",
+  "RSZ_DONT_TOUCH_RX": "u_(ctrl|timer)\\..*u_(root|full|empty|and|dly|mux|or|nand[12]|nor[12])$|u_spi\\.(?!u_sent\\.).*u_(root|full|empty|and|dly|mux|or|nand[12]|nor[12])$|u_tim_ok\\.u_orn$",
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 

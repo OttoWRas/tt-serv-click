@@ -170,11 +170,40 @@ module rf_latch (input wire d, input wire g, input wire rst_n, output wire q);
 `endif
 endmodule
 
-module rf_aoi22 (input wire a1, input wire a2, input wire b1, input wire b2, output wire y);
+// 256 x 8 SRAM macro, one port. In simulation the contents are random after
+// power-up, and so is the output until the access time has passed.
+module cc_ram (
+    input  wire       clk,
+    input  wire       en,
+    input  wire       we,
+    input  wire [7:0] addr,
+    input  wire [7:0] din,
+    output wire [7:0] dout
+);
 `ifdef SIM_DELAYS
-  assign y = ~((a1 & a2) | (b1 & b2));
+  reg [7:0] mem[0:255];
+  reg [7:0] q;
+  integer i;
+  initial begin
+    q = 8'($urandom);  // never unknown, as that would spread and stop the ring
+    for (i = 0; i < 256; i = i + 1) mem[i] = 8'($urandom);
+  end
+  always @(posedge clk)
+    if (en) begin
+      if (we) mem[addr] <= din;
+      else begin
+        q <= 8'($urandom);
+        q <= #3.1 mem[addr];
+      end
+    end
+  assign dout = q;
 `else
-  (* keep *) sg13cmos5l_a22oi_1 u_aoi (.A1(a1), .A2(a2), .B1(b1), .B2(b2), .Y(y));
+  // RM_IHPSG13_1P_256x8_c3_bm_bist in a wrapper, see scripts/wrap_ram.py
+  (* keep *) ram256x8_r90 u_macro (
+      .A_CLK(clk), .A_MEN(en), .A_WEN(we), .A_REN(~we), .A_ADDR(addr), .A_DIN(din), .A_BM(8'hff),
+      .A_DLY(1'b1), .A_DOUT(dout),
+      .A_BIST_EN(1'b0), .A_BIST_CLK(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0),
+      .A_BIST_ADDR(8'd0), .A_BIST_DIN(8'd0), .A_BIST_BM(8'd0));
 `endif
 endmodule
 /* verilator lint_on PINMISSING */

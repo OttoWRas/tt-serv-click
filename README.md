@@ -7,7 +7,8 @@ memory interface makes its own, which pauses when there is nothing to do.
 
 - `src/click_ctrl.v`: the control ring: join, matched delay, write pulse, demux
 - `src/click_serv.v`: the CPU, as six click blocks
-- `src/click_rf.v`: 15 registers of 32 latches
+- `src/click_ram.v`: PROTOTYPE, registers and instruction cache in one SRAM macro, see `SRAM.md`
+- `src/ram/`: the macro in a wrapper that brings its supplies out, made by `scripts/wrap_ram.py`
 - `src/click_timer.v`: a timer on the `clk` pin, the only thing that uses it
 - `src/click_cells.v`: hand-placed cells, the only PDK-specific file
 - `src/spi_mem.sv`: memory on 4-bit SPI flash and PSRAM, with a pausible clock

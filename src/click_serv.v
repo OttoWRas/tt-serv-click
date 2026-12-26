@@ -46,7 +46,7 @@ module click_serv (
 
   wire [5:0] sel, ck;
   wire to_mem, to_timer;
-  wire [3:0] wr_pulse;
+  wire wr_pulse;
   click_ctrl #(.N(6)) u_ctrl (
       .rst_n(rst_n), .dly_sel(dly_sel), .sel(sel), .blk_clk(ck),
       .mem_sel(to_mem), .mem_req(mem_req), .mem_ack(mem_ack),
@@ -54,8 +54,12 @@ module click_serv (
 
   // ----------------------------------------------------------- Registers
   // REQ and LOAD fetch an instruction while second is 0, data while it is 1.
-  localparam REQ = 2'd0, LOAD = 2'd1, RUN = 2'd2, SHIFT = 2'd3;
-  reg [1:0] state;
+  // FETCH looks for the instruction in the SRAM first, PUT writes it there after
+  // a miss. Both end with a step that reads the first operand. INIT, after
+  // reset, writes zeros to all registers and tags.
+  localparam REQ = 3'd0, LOAD = 3'd1, RUN = 3'd2, SHIFT = 3'd3, INIT = 3'd4, FETCH = 3'd5, PUT = 3'd6;
+  reg [2:0] state;
+  reg       stall;             // an extra step, to read rs2
   reg       second;            // first pass of a two-pass instruction is done
   reg [2:0] cnt;               // which four bits
   reg taken, cmp_r, add_cy, pc4_cy, off_cy, signbit_m, wb_now;
@@ -70,7 +74,7 @@ module click_serv (
   reg [7:0] dat_hi;
   reg [23:0] dat_lo;
   wire [31:0] dat = {dat_hi, dat_lo};
-  reg [31:2] ins;
+  reg [31:0] ins;
 
   // ----------------------------------------------------------- Decoder
   wire [4:0] op = ins[6:2];
@@ -111,7 +115,10 @@ module click_serv (
   end
 
   // ----------------------------------------------------------- Sequencing
-  wire run = state == RUN;
+  wire run = (state == RUN) & ~stall;
+  wire fetch = state == FETCH;
+  wire put = state == PUT;
+  wire init = state == INIT;
   wire load = state == LOAD;
   wire first = two_pass & ~second;  // in the first of two passes
   wire cnt0 = cnt == 3'd0;
@@ -122,14 +129,30 @@ module click_serv (
 
   wire alu_cmp, sh_done, b1_en, dat_shift, dat_count;
 
-  reg [1:0] state_next;
+  // FETCH, by cnt:  0 write the last byte of the previous result
+  //                 1 read the tag   2 compare it, read the first byte
+  //                 3-6 bytes arrive   7 read the first operand
+  // PUT continues from 2:  2-5 write the bytes, 6 the tag, 7 as above
+  // Only code in the lowest 32 KB can be kept.
+  wire [7:0] ram_out;
+  wire near = pc[24:15] == 10'd0;
+  wire hit = near & (ram_out == ~pc[14:7]) & (ram_out != 8'd0);
+  wire miss = fetch & (cnt == 3'd2) & ~hit;
+  wire [3:0] init_hi_next;
+  wire init_done;
+  assign {init_done, init_hi_next} = {1'b0, taken, cmp_r, b1_lo} + {4'd0, cnt == 3'd7};
+
+  reg [2:0] state_next;
   always @(*)
     case (state)
+      INIT: state_next = init_done ? FETCH : INIT;
+      FETCH: state_next = miss ? REQ : (cnt == 3'd7) ? RUN : FETCH;
+      PUT: state_next = (cnt == 3'd7) ? RUN : PUT;
       REQ: state_next = LOAD;
-      LOAD: state_next = RUN;
+      LOAD: state_next = second ? RUN : PUT;
       RUN:
       if (!last) state_next = RUN;
-      else if (!first) state_next = REQ;
+      else if (!first) state_next = FETCH;
       else if (shift_op & sh_right & ~sh_done) state_next = SHIFT;
       else if (mem_op) state_next = REQ;
       else state_next = RUN;
@@ -142,15 +165,37 @@ module click_serv (
   assign sel[PC] = run & ~first;
   assign sel[B1] = b1_en;
   assign sel[DLO] = (dat_shift & ~op[2]) | (load & second);
-  assign sel[INS] = load & ~second;
+  wire ins_byte = (fetch & (cnt >= 3'd3) & (cnt != 3'd7)) | (put & (cnt <= 3'd5));
+  assign sel[INS] = (load & ~second) | ins_byte;
   assign sel[IO] = (state == REQ) & io & ~b1[2] & op[3];
 
   // ----------------------------------------------------------- Operands
+  // Two sources: OP, STORE and BRANCH. A shift needs only the first byte of rs2.
+  wire operand = (fetch | put) & (cnt == 3'd7);
+  wire two_src = op[3] & ~op[0] & (operand | ~(two_pass & (second | shift_op)));
+  wire stall_next = two_src & (operand | (run & cnt[0] & ~last));
+
+  wire wr_reg = wb_now & ~stall & ((state == RUN) | fetch) & (ins[10:7] != 4'd0);
+  wire at_tag = (fetch & (cnt == 3'd1)) | (put & (cnt == 3'd6));
+  wire at_code = (fetch & (cnt >= 3'd2) & (cnt <= 3'd5)) | (put & (cnt <= 3'd5));
+  wire wr_code = put & (cnt != 3'd7) & near;
+  wire ram_we = init | wr_code | wr_reg;
+  wire ram_en = ram_we | at_tag & ~put | at_code & ~put | operand | stall | (run & cnt[0]);
+  wire [3:0] ram_reg = wr_reg ? ins[10:7] : (two_src & ~stall) ? ins[23:20] : ins[18:15];
+  wire [1:0] ram_byte = cnt[2:1] + {wr_reg, ~stall};  // -1, 0 or 1
+  reg [7:0] ram_addr, ram_in;
+  always @(*) begin
+    ram_addr = {2'b00, ram_reg, ram_byte};
+    if (init) ram_addr = {1'b0, taken, cmp_r, b1_lo, cnt};
+    if (at_tag) ram_addr = {3'b010, pc[6:2]};
+    if (at_code) ram_addr = {1'b1, pc[6:2], cnt[2], cnt[0]};
+    ram_in = put ? (cnt == 3'd6) ? ~pc[14:7] : ins[7:0] : wb & {8{~init}};
+  end
+
   wire [3:0] rs1, rs2;
-  click_rf u_rf (
-      .rst_n(rst_n), .wr_pulse(wr_pulse), .wen(wb_now), .rd(ins[10:7]),
-      .wbyte(cnt[2:1] - 2'd1), .wdata(wb), .pos(cnt),
-      .rs1(ins[18:15]), .rs2(ins[23:20]), .q1(rs1), .q2(rs2));
+  click_ram u_ram (
+      .clk(ck[SEQ]), .rst_n(rst_n), .wr_pulse(wr_pulse), .en(ram_en), .we(ram_we),
+      .addr(ram_addr), .din(ram_in), .keep(stall), .high(cnt[0]), .dout(ram_out), .rs1(rs1), .rs2(rs2));
 
   wire [3:0] op_b = op[3] ? rs2 : imm;
 
@@ -204,7 +249,8 @@ module click_serv (
   // ----------------------------------------------------------- Click blocks
   always @(posedge ck[SEQ] or negedge rst_n)
     if (!rst_n) begin
-      state <= REQ;
+      state <= INIT;
+      stall <= 1'b0;
       second <= 1'b0;
       cnt <= 3'd0;
       {taken, cmp_r, add_cy, pc4_cy, off_cy, signbit_m, wb_now, moved} <= 8'd0;
@@ -213,27 +259,36 @@ module click_serv (
       dat_hi <= 8'd0;
     end else begin
       state <= state_next;
-      cnt <= cnt + {2'd0, run};
+      stall <= stall_next;
+      cnt <= cnt + {2'd0, run | (fetch & ~miss) | put | init};
       if (last) begin
         second <= first;
         taken <= first & branch_op & (alu_cmp ^ f3[0]);
-        moved <= taken | jal_or_jalr | (second & mem_op & ~b1[25]);
       end
-      cmp_r <= alu_cmp;
-      add_cy <= add_c;
-      pc4_cy <= pc4_c;
-      off_cy <= off_c;
+      // After a hit the word read ahead is given up: nothing says which it is
+      if (last) moved <= moved | taken | jal_or_jalr | (second & mem_op & ~b1[25]);
+      else if (fetch & operand) moved <= 1'b1;
+      else if (load & ~second) moved <= 1'b0;
+      if (!stall) begin
+        cmp_r <= alu_cmp;
+        add_cy <= add_c;
+        pc4_cy <= pc4_c;
+        off_cy <= off_c;
+      end
       if (mem_valid) signbit_m <= dat_q[3];
       // A byte of the result is written in the step after its last bits, when
       // the old value is no longer being read.
-      wb <= {rd_val, wb[7:4]};
-      wb_now <= run & ~first & rd_op & cnt[0];
+      if (!stall) begin
+        wb <= {rd_val, wb[7:4]};
+        wb_now <= run & ~first & rd_op & cnt[0];
+      end
       // The lowest bits of an address stay here while the rest shifts in
       if (first ? cnt0 : b1_en) b1_lo <= first ? off_s[1:0] : b1[5:4];
       if (dat_load) dat_hi <= load_data[31:24];
       else if (dat_count) dat_hi <= {op_b[3:2], sh_left, dat[25:24]};
       else if (dat_shift)
         dat_hi <= {op_b[3:2], op_b[1] & ~(op[2] & cnt[0]), op_b[0], dat[31:28]};
+      if (init) {taken, cmp_r, b1_lo} <= init_hi_next;
     end
 
   always @(posedge ck[PC] or negedge rst_n)
@@ -254,8 +309,8 @@ module click_serv (
     else dat_lo <= dat_load ? load_data[23:0] : {dat[27:24], dat[23:4]};
 
   always @(posedge ck[INS] or negedge rst_n)
-    if (!rst_n) ins <= 30'd0;
-    else ins <= mem_rdata[31:2];
+    if (!rst_n) ins <= 32'd0;
+    else ins <= load ? mem_rdata : {fetch ? ram_out : ins[7:0], ins[31:8]};
 
   always @(posedge ck[IO] or negedge rst_n)
     if (!rst_n) gpo <= 8'd0;
