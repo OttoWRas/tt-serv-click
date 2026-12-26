@@ -12,7 +12,7 @@ memory interface makes its own, which pauses when there is nothing to do.
 - `src/click_timer.v`: a timer on the `clk` pin, the only thing that uses it
 - `src/click_cells.v`: hand-placed cells, the only PDK-specific file
 - `src/spi_mem.sv`: memory on 4-bit SPI flash and PSRAM, with a pausible clock
-- `src/ring.cfg`: fixed places for the control ring, from `scripts/place_ring.py`
+- `src/ring.cfg`: fixed places for the SRAM and the control ring, from `scripts/place_ring.py`
 - `src/project.v`: Tiny Tapeout top level
 - `src/serv`: the original SERV, for reference; not part of the chip
 - `sw/`: self-test program
@@ -22,7 +22,7 @@ memory interface makes its own, which pauses when there is nothing to do.
     nix develop                  # or: direnv allow
     make lint sim                # full self-test on the RTL, rough delays
     scripts/harden.sh            # layout; see the script for what it needs
-    scripts/click_timing.py build/harden/runs/wokwi/final $CELLS/lib --sdf build/filled
+    scripts/click_timing.py build/harden/runs/wokwi/final $CELLS/lib --ram src/ram --sdf build/filled
     cp -r build/harden/runs/wokwi/final/nl build/filled/
     scripts/sdf_sim.sh build/filled $CELLS/verilog "0 1 2 3"
 

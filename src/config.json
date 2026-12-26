@@ -43,12 +43,12 @@
   "//": "The default, DELAY 4, takes 10 % more area for a speed that the control ring does not use",
   "SYNTH_STRATEGY": "AREA 1",
 
-  "//": "Fixed places for the control ring, from scripts/place_ring.py",
+  "//": "Fixed places for the SRAM and the control ring, from scripts/place_ring.py",
   "MACRO_PLACEMENT_CFG": "dir::ring.cfg",
 
   "//": "The SRAM, turned by 90 degrees, in a wrapper that brings its supplies out beside it on Metal3.",
   "//": "scripts/wrap_ram.py makes the wrapper, pdn_cfg.tcl the power stripes that cross them.",
-  "//": "This needs scripts/harden_ram.sh: in the normal order of steps the cell rows are cut too late.",
+  "//": "Its place comes from ring.cfg, the location here is not used.",
   "MACROS": {
     "ram256x8_r90": {
       "gds": ["dir::ram/ram256x8_r90.gds"],
@@ -73,6 +73,10 @@
   "PDN_VERTICAL_HALO": 0,
   "FP_MACRO_HORIZONTAL_HALO": 0.48,
   "FP_MACRO_VERTICAL_HALO": 0.48,
+
+  "//": "No double spacing for clock wires: there is no room for it between the packed cells, and",
+  "//": "the router got stuck on one such wire for an hour",
+  "CTS_APPLY_NDR": "none",
 
   "//": "Magic cannot check the cells of an SRAM. The DRC of Tiny Tapeout's precheck, with KLayout, does",
   "RUN_MAGIC_DRC": 0,

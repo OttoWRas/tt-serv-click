@@ -1,26 +1,27 @@
 # One SRAM macro for the registers and an instruction cache
 
 State of 26 December 2026. Prototype on branch `sram-explore`, compared with layout `click14`.
-The full layout is `ram1`, made with `scripts/harden_ram.sh`.
+The layout is `ram2`, made with plain `scripts/harden.sh`. `ram1` was the first attempt.
 **M** = measured (tool or simulation), **C** = calculated from measurements, **G** = guessed.
 
 ## Verdict
 
-**It works as a full layout; not yet safe to submit.** One 256 x 8 macro replaces the
-register file and holds 128 bytes of code. It fits in the two tiles we have, turned by 90 degrees.
+**The layout passes every check we have. The open risk is power, which only silicon can settle.** One
+256 x 8 macro replaces the register file and holds 128 bytes of code. It fits in the two tiles we have,
+turned by 90 degrees.
 
-- **Speed:** 1.62 times today's CPU, averaged over nine small programs (C, model within 2 % of RTL
-  simulation). Small loops gain 1.89, larger programs 1.34. With no pin delay beyond the bare pads
-  the average is 1.26. Which one applies depends on the delay through Tiny Tapeout's multiplexer. An earlier
+- **Speed:** 1.64 times today's CPU, averaged over nine small programs (C, model within 2 % of RTL
+  simulation). Small loops gain 1.93, larger programs 1.34. With no pin delay beyond the bare pads
+  the average is 1.28. Which one applies depends on the delay through Tiny Tapeout's multiplexer. An earlier
   SPICE estimate, with guessed wire lengths, gave 8.5 ns there and back on a typical chip (5.1 to 16.4 ns
-  over position and corner), so 1.62 is the more likely one.
-- **Area:** standard cells fill 88.6 % of the space the macro leaves (M),
+  over position and corner), so 1.64 is the more likely one.
+- **Area:** standard cells fill 87.8 % of the space the macro leaves (M),
   against 85.8 % today.
 - **Biggest risk:** power. The usual way to feed an SRAM on this process only works when the macro is
   not turned. I made an adapter for the turned one. It passes DRC and precheck, but no chip with it,
   or with the usual way, is known to work.
-- **Layout:** 0 routing, LVS and antenna errors, precheck 10 of 10, and the self-test passes on the netlist
-  with real delays. Two flaws: one pulse width just misses its goal, and routing took 86 minutes (6.5 for `click14`).
+- **Layout:** 0 routing, LVS and antenna errors, precheck 10 of 10, all timing goals met, and the self-test
+  passes on the netlist with real delays, 24 of 24 runs. Routing takes 4 minutes.
 
 ## Options
 
@@ -29,7 +30,7 @@ Speed is the average over nine programs at delay setting 0, typical corner, 8 ns
 | Option | Tiles | Cell area used | Speed | Risk |
 |---|---|---|---|---|
 | Today, latch registers | 1x2 | 85.8 % (M) | 1.00 | known |
-| **Both in one 256 x 8, 128 B of code** | 1x2 | **88.6 %** of what is left (M) | **1.62** (C) | own power adapter; hard to route |
+| **Both in one 256 x 8, 128 B of code** | 1x2 | **87.8 %** of what is left (M) | **1.64** (C) | own power adapter |
 | Registers only, 64 x 16 or 256 x 8 | 1x2 | about as full as today (G) | 1.00 (C) | the same, for nothing |
 | Cache only, 256 x 8, latches stay | does not fit 1x2: at least 118 % (C) | | 1.89 (C) | |
 | Both in 512 x 8, 256 B of code | does not fit 1x2: about 112 % (C) | | 1.79 (C) | |
@@ -82,18 +83,22 @@ VSS. Its other parts do: a grid of Metal4 stripes only, its `MACROS` and `PDN_MA
 settings, and joining the VDD! and VDDARRAY! columns across the gap between them. I checked in the GDS
 that this gap has no Metal4 of another net in our macro.
 
-What I added is a wrapper cell, made by `build/sram/wrap.py`. Each supply column continues on Metal3
+What I added is a wrapper cell, made by `scripts/wrap_ram.py`. Each supply column continues on Metal3
 for 7 um beside the macro, where two ordinary Metal4 stripes cross it. The normal power grid generator
 then connects them.
+
+The wrapper also joins the 38 signal pins that never change: 29 self-test inputs that are always 0, and the
+write mask and `A_DLY`, which are always 1. Two Metal1 lines beside the macro connect them, each driven by one
+tie cell. That leaves 28 signals and these two to route instead of 66.
 
 | Check | Result |
 |---|---|
 | Foundry DRC deck on the wrapper | 0 violations (M) |
-| Metal connectivity of the wrapper | one VDD, one VSS, 66 separate signal pins, no short (M) |
+| Metal connectivity of the wrapper | one VDD, one VSS, all 66 pins of the macro on the right one of 30 nets, no short (M) |
 | OpenROAD's connection check of the tile | all shapes on both supplies connected (M) |
 | Stripes to the far end of the SRAM's columns, traced in the tile's GDS | right nets (M) |
 | Precheck on the finished layout, including DRC | 10 of 10 pass (M) |
-| LVS of the tile, with the SRAM as a closed box | 0 errors (M) |
+| LVS of the tile, with the wrapper as a closed box | 0 errors (M). It does not look at the joined pins; the line above does |
 | Transistor-level LVS | no result: IHP's own macro fails the PDK's deck too |
 | Current | about 2 mW, 1.7 mA (C). One stripe is rated 4.2 mA |
 
@@ -115,16 +120,16 @@ the same macro, turned, in a 1x2 tile exists on the older SG13G2 process
 |---|---|---|
 | Register file (latches and read muxes) | 18,673 | 0 |
 | Rest of the CPU | 23,553 | 23,553 |
-| New logic: cache control, tag compare, addresses, rs2 latches | 0 | 3,524 |
-| **Cells after synthesis** (M) | **42,226** | **27,077** |
-| Added by the layout: clock trees, timing repair | 9,370 | 9,064 |
-| **Cells after layout** (M) | **51,596** | **36,141** |
+| New logic: cache control, tag compare, addresses, rs2 latches | 0 | 3,265 |
+| **Cells after synthesis** (M) | **42,226** | **26,818** |
+| Added by the layout: clock trees, timing repair | 9,370 | 8,997 |
+| **Cells after layout** (M) | **51,596** | **35,814** |
 | Wrapper with the SRAM | | 19,318 |
 | Space for cells | 60,109 | 40,791 |
-| Fullness of that space | 85.8 % | 88.6 % |
+| Fullness of that space | 85.8 % | 87.8 % |
 
-At placement densities of 70 to 80 the result stays between 87.7 and 88.6 %. The layout still needs 274
-hold buffers (186 today).
+In a dozen trials with other ring positions and densities it stayed between 87.1 and 88.6 %. The layout needs
+266 hold buffers (186 today).
 
 ## 3. Schedule
 
@@ -158,12 +163,14 @@ line `hold-m`. On `click14` the new script prints exactly what the old one does.
 |---|---|---|---|---|
 | Goal | 1.10 | 1.50 | 1.50 | 1.50 |
 | `click14` | 1.37 | 1.84 | 2.32 | 2.95 |
-| `ram1`, routed | 1.21 | 1.66 | 2.12 | 2.71 |
+| `ram1` | 1.21 | 1.66 | 2.12 | 2.71 |
+| **`ram2`** | **1.27** | **1.73** | **2.19** | **2.80** |
 
-- 89 of 90 checks pass. **The miss:** the write pulse at the rs2 latches, 0.31 ns against a limit of 0.26 ns in
-  the typical corner, a ratio of 1.19 for a goal of 1.20. No setting can change it later. A stronger gate for
-  that pulse should fix it, and needs a new layout.
-- The step is a little faster than today: 5.89 ns against 6.26 ns (typical, setting 0).
+- All checks pass, in all three corners (`click_timing.py` exits with 0).
+- **The write pulse at the rs2 latches** missed its goal in `ram1`: 1.19 times the limit, where 1.20 is needed.
+  The gate behind it was too weak for eight latches, and slow edges raise the limit. With `and2_2` the
+  ratio is 2.2 in every corner, for 2 um2.
+- The step is a little faster than today: 6.07 ns against 6.26 ns (typical, setting 0).
 - Hold at the SRAM passes in all corners.
 
 **The old output.** IHP does not say how long it stays valid after a clock edge, and registers take it at that
@@ -192,63 +199,85 @@ Simulation agrees (`+ramhold=0`).
 The model was checked against RTL simulation: within 2 % on all nine programs, for both CPUs.
 In that simulation, where a step takes 5.35 ns, the measured average is 1.74.
 
+With the step times of the finished layouts `click14` and `ram2`:
+
 | Prototype against today (C) | Small loops (5) | Larger (4) | All |
 |---|---|---|---|
-| Setting 0, typical, pins 8 ns | 1.89 | 1.34 | **1.62** |
-| Setting 0, slow corner, pins 12 ns | 1.86 | 1.33 | 1.61 |
-| Setting 0, typical, bare pads | 1.32 | 1.19 | 1.26 |
-| Setting 1, typical, pins 8 ns | 1.56 | 1.27 | 1.42 |
-| Setting 3, typical, pins 8 ns | 1.12 | 1.10 | 1.11 |
+| Setting 0, typical, pins 8 ns | 1.93 | 1.34 | **1.64** |
+| Setting 0, slow corner, pins 12 ns | 1.90 | 1.34 | 1.62 |
+| Setting 0, typical, bare pads | 1.35 | 1.20 | 1.28 |
+| Setting 1, typical, pins 8 ns | 1.58 | 1.27 | 1.44 |
+| Setting 3, typical, pins 8 ns | 1.13 | 1.10 | 1.12 |
 
-Per program at setting 0: crc 2.29, sort 2.19, fir **0.99**, print 2.28 and 2.14, byte-code interpreter
-1.17 and 1.49, text parser 1.51 and 1.22. `fir` gains nothing: its loop is larger than 128 bytes and
+Per program at setting 0: crc 2.36, sort 2.22, fir **0.99**, print 2.34 and 2.20, byte-code interpreter
+1.17 and 1.49, text parser 1.51 and 1.21. The other options in the table, and section 5, still assume
+equal steps, which gives 1.62 for this version. `fir` gains nothing: its loop is larger than 128 bytes and
 evicts itself. If every fetch were free, the average would be 2.70.
 
 The programs are small and were written or picked for this study. Your own code may differ a lot.
 
-## Simulation of the layout (M)
+## 7. The layout
+
+| | `click14` | `ram1` | `ram2` |
+|---|---|---|---|
+| Routing, LVS, antenna errors | 0 | 0 | 0 |
+| Precheck | 10 of 10 | 10 of 10 | 10 of 10 |
+| Fullness | 85.8 % | 88.6 % | 87.8 % |
+| Routing time | 6.5 min | 86 min | 4 min |
+| Step margin, slow corner, setting 0 (goal 1.10) | 1.37 | 1.21 | 1.27 |
+| Write pulse, worst corner (goal 1.20) | met | **1.19** | 2.2 |
+| Flow | `harden.sh` | two parts | `harden.sh` |
+
+**Why `ram1` was hard to route (M).** I repeated its first router iterations with a report after each one. After
+the seventh report all 11 violations left were in one spot of half a micron, at (138.6, 95.6), and nowhere near the
+SRAM. I stopped there, so I have not seen where the very last three were; type and layer are the same. In that
+spot the clock of block 0 ran on Metal2 between packed gates and met net `_1167_`. OpenROAD gives clock wires
+double spacing by default, and there was no room for it. `CTS_APPLY_NDR: "none"` turns that off. `ram2` had no
+violation left after four iterations. The joined constant pins may have helped too; I did not test the two apart.
+The price is that other wires may lie closer to the clocks, and `click_timing.py` counts neighbours as quiet.
+
+**Why one part is enough now.** LibreLane cuts the rows of cells round the SRAM *after* it has placed the ring,
+and leaves a row whole if a ring cell is in it. The ring now stands in rows 64 to 76, above the SRAM, where
+nothing has to be cut. Checked in `ram2`'s flow: no row and no cell overlaps the SRAM, and all 76 fixed cells are
+in place. The ring's own speed did not suffer, although its clock wires are 8 % longer.
 
 The self-test on the netlist with the layout's own delays and IHP's SRAM model, in us:
 
-| Corner | `click14`, setting 0 | `ram1`, setting 0 | `click14`, setting 3 | `ram1`, setting 3 |
+| Corner | `click14`, setting 0 | `ram2`, setting 0 | `click14`, setting 3 | `ram2`, setting 3 |
 |---|---|---|---|---|
-| Fast | 1152 | 640 | 1174 | 842 |
-| Typical | 1388 | 808 | 1421 | 1116 |
-| Slow | 1811 | 1114 | 1884 | 1632 |
+| Fast | 1152 | 646 | 1174 | 848 |
+| Typical | 1388 | 818 | 1421 | 1129 |
+| Slow | 1811 | 1130 | 1884 | 1652 |
 
-It also passes without a clock, and with two other sets of random start contents: 18 of 18 runs.
+It also passes without a clock, with two other sets of random start contents, and with noise on the SRAM's
+output from the clock edge on (`+ramhold=0`): 24 of 24 runs.
 
 ## What the prototype passes (M)
 
 - `make lint` without warnings, `make sim` at settings 0 and 3.
-- The self-test without a clock, with 60 random resets, and with fast and slow pins.
+- The self-test without a clock and with 60 random resets.
 - 84 random programs and 24 with long jumps, all right.
-- The gate-level netlist of the trial layout with **IHP's own SRAM model**: 46 of 46 outputs, for eight
-  random start contents. Gate delays there are the simple ones of `test/Makefile`, not those of the layout.
+- cocotb as CI runs it, 2 of 2, on the RTL and on the netlist of `ram2` with IHP's SRAM model.
 
 ## Before this could be submitted
 
-1. A stronger gate for the write pulse of the rs2 latches, and a new layout. Routing needs more room as well: the
-   router was stuck on its last three violations for more than an hour.
-2. A small LibreLane plug-in step that cuts the cell rows round the SRAM *before* the ring cells are placed.
-   In the normal order rows with ring cells stay uncut and run through the macro. `scripts/harden_ram.sh`
-   runs the flow in two parts instead, which Tiny Tapeout's GitHub action cannot do.
-3. A decision about `u_spi.u_sent`. The resizer stops with an error unless it may put a buffer in front of
-   that gate, so the trial allows it. That adds delay inside the SPI clock loop.
-4. In CI, the gate-level test needs IHP's SRAM model with a known value on its output at the start.
-   Otherwise the unknown value spreads and the test hangs. The RTL model had the same problem and is fixed:
-   cocotb on the RTL passes 2 of 2, also with four fixed start values (M). It must run without the
-   `PYTHONPATH` of the Nix shell. cocotb on the netlist has not been run, only the same netlist without it.
-5. Not adapted: `docs/info.md`, `CLAUDE.md`, `scripts/spice_ring.py`. No SPICE has been run on this layout.
-6. The walkthrough names another PDK commit (`2bbec75`) than ours (`e73adb4`). Check which one the
+1. **Power** (section 1) is unproven in silicon, for this adapter and for the published method alike.
+2. The GitHub action itself has not run. Its steps were done here one by one with the same LibreLane version
+   (3.1.0), but not in its container.
+3. The resizer may put a buffer in front of `u_spi.u_sent`; without that exception the flow stops with an error. In
+   `ram2` it added one small buffer and left the gate alone. That only adds delay in a loop that waits for itself,
+   and `click_timing.py` includes it.
+4. Not adapted: `docs/info.md`, `CLAUDE.md`, `scripts/spice_ring.py`. No SPICE has been run on this layout.
+5. The walkthrough names another PDK commit (`2bbec75`) than ours (`e73adb4`). Check which one the
    shuttle uses.
 
 ## Files
 
 - `src/click_ram.v`, `src/click_serv.v`, `src/click_ctrl.v`, `src/click_cells.v`: the prototype
 - `src/ram/`: the SRAM in its wrapper, written by `scripts/wrap_ram.py`; `src/pdn_cfg.tcl`: the power stripes
-- `scripts/harden_ram.sh`: the layout. `src/ring.cfg` comes from `scripts/place_ring.py 33 198`
+- `scripts/place_ring.py`: writes `src/ring.cfg`, the places of the SRAM and the ring
+- `test/Makefile`: takes the SRAM's model along in the gate-level test
 - `scripts/click_timing.py`: checks the SRAM as well, with `--ram src/ram`
 - `scripts/sdf_sim.sh`, `tb/ram256x8_r90.v`: the netlist with real delays and IHP's SRAM model
-- Not in git, only in the worktree: the layout `build/ram1`, and in `build/sram/` the trial layout, the speed model with its programs, and
+- Not in git, only in the worktree: the layouts `build/ram1` and `build/ram2`, and in `build/sram/` the trial layout, the speed model with its programs, and
   the DRC and connection checks of the wrapper

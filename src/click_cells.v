@@ -151,7 +151,8 @@ module rf_gate (input wire clk, input wire en, output wire g);
 `ifdef SIM_DELAYS
   assign #0.10 g = clk & en;
 `else
-  (* keep *) sg13cmos5l_and2_1 u_gate (.A(clk), .B(en), .X(g));
+  // Drives eight latches: with a weaker gate the edges are slow, and the pulse too short for them
+  (* keep *) sg13cmos5l_and2_2 u_gate (.A(clk), .B(en), .X(g));
 `endif
 endmodule
 
@@ -200,10 +201,8 @@ module cc_ram (
 `else
   // RM_IHPSG13_1P_256x8_c3_bm_bist in a wrapper, see scripts/wrap_ram.py
   (* keep *) ram256x8_r90 u_macro (
-      .A_CLK(clk), .A_MEN(en), .A_WEN(we), .A_REN(~we), .A_ADDR(addr), .A_DIN(din), .A_BM(8'hff),
-      .A_DLY(1'b1), .A_DOUT(dout),
-      .A_BIST_EN(1'b0), .A_BIST_CLK(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), .A_BIST_REN(1'b0),
-      .A_BIST_ADDR(8'd0), .A_BIST_DIN(8'd0), .A_BIST_BM(8'd0));
+      .A_CLK(clk), .A_MEN(en), .A_WEN(we), .A_REN(~we), .A_ADDR(addr), .A_DIN(din), .A_DOUT(dout),
+      .A_LO(1'b0), .A_HI(1'b1));  // self-test inputs; write mask and A_DLY
 `endif
 endmodule
 /* verilator lint_on PINMISSING */

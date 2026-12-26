@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes src/ring.cfg: fixed places for the cells of the control ring.
+"""Writes src/ring.cfg: fixed places for the SRAM and the cells of the control ring.
 
 usage: place_ring.py [FIRST_ROW FIRST_SITE] > src/ring.cfg
 
@@ -7,11 +7,18 @@ Left alone, the placer pulls the ring apart, as it does not know that the ring
 is a loop whose wires set the speed of the CPU. The layout flow puts these cells
 in place first, and arranges everything else around them (MACRO_PLACEMENT_CFG in
 src/config.json). They lie in the order in which the token passes them.
+
+The flow reads the place of the SRAM from the same file, not from MACROS in
+src/config.json. After placing all of these it cuts the rows of cells round the
+SRAM, but leaves a row whole if it holds a cell already. So the ring must stay in
+the rows above the SRAM, which need no cut.
 """
 import sys
 
 ROW, SITE, LEFT = 3.78, 0.48, 2.88     # um; the first row and site are at 3.78, 2.88
-ROWS, SITES = 80, 409                  # in a 1x2 tile
+SRAM = "u_cpu.u_ram.u_ram.u_macro 2.88 3.78 N"
+ABOVE = 64                             # the first row above the SRAM, of 81 in a 1x2 tile
+MIDDLE = 150                           # about the middle of the 409 sites in a row
 WIDTH = dict(dly=9, full=8, empty=8, and3=7, and4=8, orn=5, ff=27, mux=21, root=8)
 WIDEST = 103
 
@@ -47,9 +54,10 @@ PLAN = [
 
 
 def main():
-    row0 = int(sys.argv[1]) if len(sys.argv) > 1 else (ROWS - len(PLAN)) // 2
-    site0 = int(sys.argv[2]) if len(sys.argv) > 2 else (SITES - WIDEST) // 2
+    row0 = int(sys.argv[1]) if len(sys.argv) > 1 else ABOVE
+    site0 = int(sys.argv[2]) if len(sys.argv) > 2 else MIDDLE
     print("# Written by scripts/place_ring.py: instance, x, y, orientation")
+    print(SRAM)
     for r, cells in enumerate(PLAN, row0):
         x = site0
         for kind, name in cells:

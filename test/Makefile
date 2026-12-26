@@ -36,6 +36,10 @@ $(shell mkdir -p sim_build && awk '/^module/ {d = /_dlygate/ ? "0.4" : /_dfrb/ ?
 	/=>/ {sub(/= *(0|\(0(\.0)?, *0(\.0)?\));/, "= " d ";")} {print}' $(CELLS) > $(CELLS_DELAY))
 COMPILE_ARGS    += -gspecify
 VERILOG_SOURCES += $(CELLS_DELAY)
+# The SRAM: IHP's model, in the wrapper that is in the netlist. A read takes 0.5 ns,
+# in proportion to the delays above.
+COMPILE_ARGS    += -I$(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_sram/verilog -DRAM_ACCESS=0.5
+VERILOG_SOURCES += $(PWD)/../tb/ram256x8_r90.v
 
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
