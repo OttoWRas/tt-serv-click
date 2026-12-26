@@ -5,9 +5,10 @@
 # hold a fixed cell uncut, so those would run through the SRAM. Hence first the
 # SRAM alone and the cut, then the ring and everything else.
 #
-# Needs OpenROAD and the other tools in PATH, and an active Python environment
-# with librelane==3.1.0 and the requirements of tt-support-tools. TT_TOOLS points
-# at a clone of that, PDK_ROOT is the folder above ciel/, DIR is the build folder.
+# Needs LibreLane 3.1.0, OpenROAD and the other tools in PATH, and an active Python
+# environment, in a folder called venv, with the requirements of tt-support-tools.
+# TT_TOOLS points at a clone of that, PDK_ROOT is the folder above ciel/, and DIR
+# is the build folder.
 set -eu
 cd "$(dirname "$0")/.."
 dir=build/${DIR:-ram}
@@ -26,7 +27,10 @@ c = json.load(open("src/config_merged.json"))
 del c["MACRO_PLACEMENT_CFG"]
 json.dump(c, open("src/config_ram.json", "w"), indent=1)
 P
-flow() { python -m librelane --pdk-root "$PDK_ROOT" --pdk ihp-sg13cmos5l --hide-progress-bar "$@"; }
+mkdir -p runs/ram runs/wokwi
+# LibreLane itself runs outside that Python environment, as in tt_tool.py --no-venv
+tools=$(echo "$PATH" | tr : '\n' | grep -v /venv/ | paste -sd :)
+flow() { PATH=$tools python3 -m librelane --pdk-root "$PDK_ROOT" --pdk ihp-sg13cmos5l --hide-progress-bar "$@"; }
 flow --run-tag ram --force-run-dir runs/ram --to OpenROAD.CutRows src/config_ram.json
 flow --run-tag wokwi --force-run-dir runs/wokwi --with-initial-state "$(ls -d runs/ram/*-openroad-cutrows)/state_out.json" \
     --from Odb.ManualMacroPlacement --skip OpenROAD.CutRows src/config_merged.json

@@ -1,11 +1,12 @@
 # One SRAM macro for the registers and an instruction cache
 
 State of 26 December 2026. Prototype on branch `sram-explore`, compared with layout `click14`.
+The full layout is `ram1`, made with `scripts/harden_ram.sh`.
 **M** = measured (tool or simulation), **C** = calculated from measurements, **G** = guessed.
 
 ## Verdict
 
-**Worth taking to a full layout; not yet safe to submit.** One 256 x 8 macro replaces the
+**It works as a full layout; not yet safe to submit.** One 256 x 8 macro replaces the
 register file and holds 128 bytes of code. It fits in the two tiles we have, turned by 90 degrees.
 
 - **Speed:** 1.62 times today's CPU, averaged over nine small programs (C, model within 2 % of RTL
@@ -13,12 +14,13 @@ register file and holds 128 bytes of code. It fits in the two tiles we have, tur
   the average is 1.26. Which one applies depends on the delay through Tiny Tapeout's multiplexer. An earlier
   SPICE estimate, with guessed wire lengths, gave 8.5 ns there and back on a typical chip (5.1 to 16.4 ns
   over position and corner), so 1.62 is the more likely one.
-- **Area:** standard cells fill 88.6 % of the space the macro leaves (M, after global routing),
-  against 85.8 % today. No routing congestion.
+- **Area:** standard cells fill 88.6 % of the space the macro leaves (M),
+  against 85.8 % today.
 - **Biggest risk:** power. The usual way to feed an SRAM on this process only works when the macro is
   not turned. I made an adapter for the turned one. It passes DRC and precheck, but no chip with it,
   or with the usual way, is known to work.
-- **Next step:** one full layout. No detailed routing was done here.
+- **Layout:** 0 routing, LVS and antenna errors, precheck 10 of 10, and the self-test passes on the netlist
+  with real delays. Two flaws: one pulse width just misses its goal, and routing took 86 minutes (6.5 for `click14`).
 
 ## Options
 
@@ -27,7 +29,7 @@ Speed is the average over nine programs at delay setting 0, typical corner, 8 ns
 | Option | Tiles | Cell area used | Speed | Risk |
 |---|---|---|---|---|
 | Today, latch registers | 1x2 | 85.8 % (M) | 1.00 | known |
-| **Both in one 256 x 8, 128 B of code** | 1x2 | **88.6 %** of what is left (M) | **1.62** (C) | own power adapter; setting 0 has little margin |
+| **Both in one 256 x 8, 128 B of code** | 1x2 | **88.6 %** of what is left (M) | **1.62** (C) | own power adapter; hard to route |
 | Registers only, 64 x 16 or 256 x 8 | 1x2 | about as full as today (G) | 1.00 (C) | the same, for nothing |
 | Cache only, 256 x 8, latches stay | does not fit 1x2: at least 118 % (C) | | 1.89 (C) | |
 | Both in 512 x 8, 256 B of code | does not fit 1x2: about 112 % (C) | | 1.79 (C) | |
@@ -90,12 +92,10 @@ then connects them.
 | Metal connectivity of the wrapper | one VDD, one VSS, 66 separate signal pins, no short (M) |
 | OpenROAD's connection check of the tile | all shapes on both supplies connected (M) |
 | Stripes to the far end of the SRAM's columns, traced in the tile's GDS | right nets (M) |
-| Precheck on the placed tile: pins, labels, boundary, layers, cell names, DRC, zero area | all pass (M) |
-| Precheck's Verilog syntax check | not run (`yowasp-yosys` missing); plain Yosys reads the file |
+| Precheck on the finished layout, including DRC | 10 of 10 pass (M) |
+| LVS of the tile, with the SRAM as a closed box | 0 errors (M) |
 | Transistor-level LVS | no result: IHP's own macro fails the PDK's deck too |
 | Current | about 2 mW, 1.7 mA (C). One stripe is rated 4.2 mA |
-
-The placed tile has no signal wires yet, so its DRC result covers cells, macro and power only.
 
 **Can the chip's grid short to the macro?** No. In `tt-multiplexer` (branch `dev-ihp-sg13cmos5l`,
 `ol2/tt_top/pdn.tcl` and `odb_route.py`) vias are placed only on a project's labelled power pins. Every
@@ -152,26 +152,26 @@ write pulse replaces four.
 | Address hold, worst slope | 0.64 | 0.93 | 1.38 |
 
 I extended `scripts/click_timing.py` with the macro: its setup, hold and pulse width, and a new
-line `hold-m`. On `click14` the new script prints exactly what the old one does. There are no routed wires
-yet, so I used OpenROAD's estimate. On `click14` that estimate makes the ratio 12 % too good, hence the
-last column.
+line `hold-m`. On `click14` the new script prints exactly what the old one does.
 
-| Step period / needed time, setting 0 | `click14`, routed | Trial, estimated | Trial, less 12 % |
-|---|---|---|---|
-| Fast | 1.42 | 1.39 | 1.22 |
-| Typical | 1.38 | 1.29 | 1.13 |
-| Slow | 1.37 | 1.24 | **1.09** (goal 1.10) |
+| Step period / needed time, slow corner (M) | Setting 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| Goal | 1.10 | 1.50 | 1.50 | 1.50 |
+| `click14` | 1.37 | 1.84 | 2.32 | 2.95 |
+| `ram1`, routed | 1.21 | 1.66 | 2.12 | 2.71 |
 
-- Setting 1 comes out at 1.50 in the slow corner, exactly its goal.
-- The step is as fast as today: 5.8 ns against 6.1 ns, both estimated. One more delay gate would restore
-  the margin for a few percent of speed. Five percent slower steps give 1.59 instead of 1.62 (C).
-- Hold at the SRAM passes in all corners with estimated wires.
-- The write pulse at the rs2 latches is tight. An earlier version missed its 1.20 target by a hair at one
-  density. A slower driver would fix it.
+- 89 of 90 checks pass. **The miss:** the write pulse at the rs2 latches, 0.31 ns against a limit of 0.26 ns in
+  the typical corner, a ratio of 1.19 for a goal of 1.20. No setting can change it later. A stronger gate for
+  that pulse should fix it, and needs a new layout.
+- The step is a little faster than today: 5.89 ns against 6.26 ns (typical, setting 0).
+- Hold at the SRAM passes in all corners.
 
-**Not in IHP's files:** the shortest cycle, the shortest low time of the clock, and how long the old output
-stays valid after the next clock edge. The last one matters, because registers take the old output at that
-same edge. SPICE on the macro could answer it.
+**The old output.** IHP does not say how long it stays valid after a clock edge, and registers take it at that
+same edge. The layout does not depend on it: with noise on the output right from the edge, each of the 62
+register inputs behind it still meets hold, with 0.2 ns to spare in the fast corner (C, `build/sram/hold_out.py`).
+Simulation agrees (`+ramhold=0`).
+
+**Still not in IHP's files:** the shortest cycle and the shortest low time of the clock.
 
 ## 5. Cache organisation
 
@@ -206,6 +206,18 @@ evicts itself. If every fetch were free, the average would be 2.70.
 
 The programs are small and were written or picked for this study. Your own code may differ a lot.
 
+## Simulation of the layout (M)
+
+The self-test on the netlist with the layout's own delays and IHP's SRAM model, in us:
+
+| Corner | `click14`, setting 0 | `ram1`, setting 0 | `click14`, setting 3 | `ram1`, setting 3 |
+|---|---|---|---|---|
+| Fast | 1152 | 640 | 1174 | 842 |
+| Typical | 1388 | 808 | 1421 | 1116 |
+| Slow | 1811 | 1114 | 1884 | 1632 |
+
+It also passes without a clock, and with two other sets of random start contents: 18 of 18 runs.
+
 ## What the prototype passes (M)
 
 - `make lint` without warnings, `make sim` at settings 0 and 3.
@@ -216,7 +228,8 @@ The programs are small and were written or picked for this study. Your own code 
 
 ## Before this could be submitted
 
-1. A full layout, then `click_timing.py`, LVS and `sdf_sim.sh` on it. None of that has been done.
+1. A stronger gate for the write pulse of the rs2 latches, and a new layout. Routing needs more room as well: the
+   router was stuck on its last three violations for more than an hour.
 2. A small LibreLane plug-in step that cuts the cell rows round the SRAM *before* the ring cells are placed.
    In the normal order rows with ring cells stay uncut and run through the macro. `scripts/harden_ram.sh`
    runs the flow in two parts instead, which Tiny Tapeout's GitHub action cannot do.
@@ -226,7 +239,7 @@ The programs are small and were written or picked for this study. Your own code 
    Otherwise the unknown value spreads and the test hangs. The RTL model had the same problem and is fixed:
    cocotb on the RTL passes 2 of 2, also with four fixed start values (M). It must run without the
    `PYTHONPATH` of the Nix shell. cocotb on the netlist has not been run, only the same netlist without it.
-5. Not adapted: `docs/info.md`, `CLAUDE.md`, `scripts/spice_ring.py`, `scripts/sdf_sim.sh`.
+5. Not adapted: `docs/info.md`, `CLAUDE.md`, `scripts/spice_ring.py`. No SPICE has been run on this layout.
 6. The walkthrough names another PDK commit (`2bbec75`) than ours (`e73adb4`). Check which one the
    shuttle uses.
 
@@ -236,5 +249,6 @@ The programs are small and were written or picked for this study. Your own code 
 - `src/ram/`: the SRAM in its wrapper, written by `scripts/wrap_ram.py`; `src/pdn_cfg.tcl`: the power stripes
 - `scripts/harden_ram.sh`: the layout. `src/ring.cfg` comes from `scripts/place_ring.py 33 198`
 - `scripts/click_timing.py`: checks the SRAM as well, with `--ram src/ram`
-- Not in git, only in `build/sram/` of the worktree: the trial layout, the speed model with its programs, and
+- `scripts/sdf_sim.sh`, `tb/ram256x8_r90.v`: the netlist with real delays and IHP's SRAM model
+- Not in git, only in the worktree: the layout `build/ram1`, and in `build/sram/` the trial layout, the speed model with its programs, and
   the DRC and connection checks of the wrapper
