@@ -1,15 +1,15 @@
 #!/bin/bash
 # Random transistor mismatch on the write pulse: many random chips per corner.
-# usage: spice_mismatch.sh runs/wokwi/final path/to/ihp-sg13cmos5l RUNS [parallel]
+# usage: spice_mismatch.sh runs/wokwi/final path/to/ihp-sg13cmos5l RUNS [parallel] ["--ram src/ram"]
 # Prints failures and the spread of the narrowest of three pulses.
 set -eu
-F=$1 PDK=$2 N=$3 P=${4:-8}
+F=$1 PDK=$2 N=$3 P=${4:-8} MORE=${5:-}
 O=build/spice/mc; mkdir -p $O; rm -f $O/*.res
 echo "set num_threads=1" > $O/.spiceinit
-export F PDK O
+export F PDK O MORE
 one() {
   read -r c v t h s <<< "$1"
-  python3 -B scripts/spice_ring.py "$F" "$PDK" $O/$c-$s.sp --corner ${c}_mismatch --vdd $v --temp $t --time $h --write-only --seed $s > /dev/null
+  python3 -B scripts/spice_ring.py "$F" "$PDK" $O/$c-$s.sp --corner ${c}_mismatch --vdd $v --temp $t --time $h --write-only --seed $s $MORE > /dev/null
   (cd $O && ngspice -b $c-$s.sp 2>&1 | grep -E '^[wq][123] ' | awk '{printf "%s ", $3}' > $c-$s.res)
   rm -f $O/$c-$s.sp $O/$c-$s.dat
 }

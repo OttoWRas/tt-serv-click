@@ -252,6 +252,44 @@ The self-test on the netlist with the layout's own delays and IHP's SRAM model, 
 It also passes without a clock, with two other sets of random start contents, and with noise on the SRAM's
 output from the clock edge on (`+ramhold=0`): 24 of 24 runs.
 
+## 8. SPICE of `ram2`
+
+Transistor level, with IHP's models. The wires of the ring are those of the layout.
+
+**The ring (M).** All pulses reach the full supply, in five corners.
+
+| | SPICE | `click_timing.py` |
+|---|---|---|
+| Step, setting 0, fast / typical / slow | 3.95 / 5.82 / 9.17 ns | 4.11 / 6.07 / 9.59 ns |
+| Step, setting 3, slow | 20.2 ns | 21.1 ns |
+| Write pulse at the rs2 latches, fast / typical / slow | 0.23 / 0.35 / 0.54 ns | 0.24 / 0.36 / 0.59 ns |
+
+With random differences between the transistors, 300 chips made no wrong write. Five standard deviations below
+the average the pulse is still 1.9 times what the library asks for.
+
+**The SRAM on its supply path.** `scripts/spice_ram.py` simulates the whole macro: write, read, write zeros over ones,
+read another byte, read back. The path has Tiny Tapeout's power switch and straps, from their `ihp-sg13cmos5l`
+branch, then our stripes, the wrapper's Metal3 and vias, and the macro's own Metal4 columns.
+
+| Corner | Lowest supply at the SRAM | Access, ideal supply | With the path | Library |
+|---|---|---|---|---|
+| Typical, 1.20 V | 1.073 V | 3.05 to 3.12 ns | 3.14 ns | 2.99 ns |
+| Slow, 1.08 V | 1.008 V | 4.89 to 5.00 ns | 5.13 ns | 5.02 ns |
+| Fast, 1.32 V | 1.121 V | 2.02 ns | 2.10 ns | 1.85 ns |
+
+- Every read was right. **From our stripes to the SRAM, wrapper included, at most 7 mV are lost.**
+- The SRAM alone pulls its supply down by 47 mV at typical. The rest comes from the standard cells: I let them take
+  the energy of a whole step, 24 pJ, right at the clock edge. That is too much, so the real dip is smaller.
+- With 3 Ohm more in both the supply and the ground it still works, in 3.43 ns.
+- With these access times and the ring's periods from SPICE, the step margin at setting 0 is 1.26 / 1.23 / 1.20
+  (fast / typical / slow), and 1.24 / 1.22 / 1.19 for the write pulse. The goal is 1.10.
+
+**What is assumed.** 0.3 Ohm and 0.5 nH for pads and bond wires is a guess, and so is a tile in the middle of the
+chip. Whether this shuttle uses the power switch is not known; the tile leaves room for it. The wires inside the
+macro are capacitors, from the length of its metal; their resistance is left out, and so is that of its Metal1 to
+Metal3 supplies. 30 unused rows are one row of larger cells. This is no proof for silicon, but there is no sign of
+a problem either.
+
 ## What the prototype passes (M)
 
 - `make lint` without warnings, `make sim` at settings 0 and 3.
@@ -261,13 +299,13 @@ output from the clock edge on (`+ramhold=0`): 24 of 24 runs.
 
 ## Before this could be submitted
 
-1. **Power** (section 1) is unproven in silicon, for this adapter and for the published method alike.
-2. The GitHub action itself has not run. Its steps were done here one by one with the same LibreLane version
-   (3.1.0), but not in its container.
+1. **Power** (section 1) is unproven in silicon, for this adapter and for the published method alike. SPICE shows no
+   problem (section 8).
+2. GitHub's action has built it, with the same fullness, wire length and cell counts as `ram2`.
 3. The resizer may put a buffer in front of `u_spi.u_sent`; without that exception the flow stops with an error. In
    `ram2` it added one small buffer and left the gate alone. That only adds delay in a loop that waits for itself,
    and `click_timing.py` includes it.
-4. Not adapted: `docs/info.md`, `CLAUDE.md`, `scripts/spice_ring.py`. No SPICE has been run on this layout.
+4. Not adapted: `docs/info.md`, `CLAUDE.md`. No SPICE of the mutex or the SPI loop with this layout's wires.
 5. The walkthrough names another PDK commit (`2bbec75`) than ours (`e73adb4`). Check which one the
    shuttle uses.
 
@@ -278,6 +316,7 @@ output from the clock edge on (`+ramhold=0`): 24 of 24 runs.
 - `scripts/place_ring.py`: writes `src/ring.cfg`, the places of the SRAM and the ring
 - `test/Makefile`: takes the SRAM's model along in the gate-level test
 - `scripts/click_timing.py`: checks the SRAM as well, with `--ram src/ram`
+- `scripts/spice_ring.py` and `scripts/spice_mismatch.sh`, both with `--ram src/ram`, and `scripts/spice_ram.py`: SPICE
 - `scripts/sdf_sim.sh`, `tb/ram256x8_r90.v`: the netlist with real delays and IHP's SRAM model
 - Not in git, only in the worktree: the layouts `build/ram1` and `build/ram2`, and in `build/sram/` the trial layout, the speed model with its programs, and
   the DRC and connection checks of the wrapper
