@@ -284,6 +284,35 @@ branch, then our stripes, the wrapper's Metal3 and vias, and the macro's own Met
 - With these access times and the ring's periods from SPICE, the step margin at setting 0 is 1.26 / 1.23 / 1.20
   (fast / typical / slow), and 1.24 / 1.22 / 1.19 for the write pulse. The goal is 1.10.
 
+**The timer's mutex (M).** `scripts/spice_mutex.py` moves the CPU's request closer and closer to a tick, until the
+mutex hangs longest. In seven corners and 90 random chips it never granted both, the loser saw no pulse, and
+the count made one clean step. Without a contest the CPU gets the timer after 0.24 / 0.32 / 0.46 ns (fast /
+typical / slow). The longest wait was 7.5 ns, in the slow corner at -40 C, for two requests less than a
+femtosecond apart. The clock pulse of the count is 0.31 ns wide at its narrowest; it needs 0.22.
+
+**The SPI clock (M, the board assumed).** `scripts/spice_spi.py` has the loop with this layout's wires, Tiny Tapeout's
+multiplexer from their sources, the PDK's 30 mA pad, the package, a trace of 60 Ohm and 15 pF of memory. The clock starts,
+pauses and starts again.
+
+| Trace, one way | Fast | Typical | Slow |
+|---|---|---|---|
+| 0.7 ns, about 10 cm: SCK | 55 to 63 MHz | 34 to 37 MHz | 23 to 25 MHz |
+| left when a bit is read | 3.9 ns | 13.5 ns | 23.6 ns |
+| our input bounces for / the filter covers | 1.8 / 2.8 ns | 0 / 4.1 ns | 0 / 6.5 ns |
+| 1.1 ns, about 16 cm: bounces for / covers | 2.5 / 2.8 ns | 0 / 4.1 ns | not run |
+| 1.8 ns, about 26 cm | **extra ticks** | 2.0 / 4.1 ns | not run |
+| 2.5 ns, about 35 cm | **5.3** / 2.8 ns | **a double tick** | 0 / 6.5 ns |
+
+- The echo from the far end holds the pad halfway for twice the length of the trace, and our input sees that as extra
+  edges. The two taps of the delay line keep them out as long as they end within the time between the taps.
+- The bouncing lasts twice the trace and 0.26 ns more. **On a fast chip the limit is therefore 1.25 ns, about 18 cm from
+  the chip to the memories, and about 14 cm with the margin of 1.2 that the other fixed races have.** A typical chip
+  stands about 27 cm. Some runs beyond the limit pass, by luck.
+- With the QSPI Pmod plugged straight into the board this should be kept. An extension cable may break it:
+  `docs/info.md` should say so. The other parts that the demo board has on these pins are not in the simulation.
+- Not tried: taps 13 cells apart instead of 11 (`SETTLE` in `src/spi_mem.sv`) should allow about 3 cm more at no cost in
+  speed or area. It needs a new layout.
+
 **What is assumed.** 0.3 Ohm and 0.5 nH for pads and bond wires is a guess, and so is a tile in the middle of the
 chip. Whether this shuttle uses the power switch is not known; the tile leaves room for it. The wires inside the
 macro are capacitors, from the length of its metal; their resistance is left out, and so is that of its Metal1 to
@@ -305,7 +334,7 @@ a problem either.
 3. The resizer may put a buffer in front of `u_spi.u_sent`; without that exception the flow stops with an error. In
    `ram2` it added one small buffer and left the gate alone. That only adds delay in a loop that waits for itself,
    and `click_timing.py` includes it.
-4. Not adapted: `docs/info.md`, `CLAUDE.md`. No SPICE of the mutex or the SPI loop with this layout's wires.
+4. Not adapted: `docs/info.md`, `CLAUDE.md`.
 5. The walkthrough names another PDK commit (`2bbec75`) than ours (`e73adb4`). Check which one the
    shuttle uses.
 
@@ -316,7 +345,8 @@ a problem either.
 - `scripts/place_ring.py`: writes `src/ring.cfg`, the places of the SRAM and the ring
 - `test/Makefile`: takes the SRAM's model along in the gate-level test
 - `scripts/click_timing.py`: checks the SRAM as well, with `--ram src/ram`
-- `scripts/spice_ring.py` and `scripts/spice_mismatch.sh`, both with `--ram src/ram`, and `scripts/spice_ram.py`: SPICE
+- `scripts/spice_ring.py` and `scripts/spice_mismatch.sh`, both with `--ram src/ram`, `scripts/spice_ram.py`,
+  `scripts/spice_spi.py` and `scripts/spice_mutex.py` (both with `scripts/spice_cells.py`): SPICE
 - `scripts/sdf_sim.sh`, `tb/ram256x8_r90.v`: the netlist with real delays and IHP's SRAM model
 - Not in git, only in the worktree: the layouts `build/ram1` and `build/ram2`, and in `build/sram/` the trial layout, the speed model with its programs, and
   the DRC and connection checks of the wrapper
